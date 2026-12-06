@@ -10,6 +10,7 @@ import JsonLd from "@/components/JsonLd";
 import { completeOpenGraph } from "@/lib/seo-metadata";
 import { absoluteUrl, breadcrumbStructuredData, imageStructuredData, siteUrl } from "@/lib/structured-data";
 import { groupArticleParagraphs } from "@/lib/article-outline.mjs";
+import { formatTaipeiArticleDate } from "@/lib/article-date.mjs";
 
 type ContextualArticleLink = { href: string; label: string };
 
@@ -101,7 +102,7 @@ export default async function ArticlePage({ params }: { params: Promise<{ slug: 
     getSiteSettings(),
   ]);
   if (!article) notFound();
-  const date = "published_at" in article && article.published_at ? article.published_at.slice(0, 10) : "date" in article ? article.date : "";
+  const date = formatTaipeiArticleDate("published_at" in article && article.published_at ? article.published_at : "date" in article ? article.date : "");
   const chapters = "sections" in article
     ? article.sections.map(([title, text], index) => ({ title, blocks: [{ id: "article-section-" + (index + 1), heading: "", text }] }))
     : groupArticleParagraphs(article.slug, articleParagraphs(article.content));
