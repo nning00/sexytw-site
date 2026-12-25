@@ -41,15 +41,15 @@ const worker = {
       return Response.redirect(requestUrl.toString(), 308);
     }
 
-    const publicHome = request.method === "GET" && requestUrl.pathname === "/";
-    const publicArticle = request.method === "GET" && /^\/articles(?:\/|$)/.test(requestUrl.pathname);
+    const publicRender = (request.method === "GET" || request.method === "HEAD") &&
+      (requestUrl.pathname === "/" || /^\/(articles|regions|profiles)(?:\/|$)/.test(requestUrl.pathname));
     const visibilityPath = isProfileVisibilityPath(requestUrl.pathname);
     let rendered;
     try {
       rendered = requestUrl.pathname === "/sitemap.xml"
         ? { response: await prebuiltSitemapResponse(request, env, { fetchImpl: getOriginalFetch(), cache: await sitemapEdgeCache(), waitUntil: (pending: Promise<unknown>) => ctx.waitUntil(pending) }), serverTiming: "" }
-        : (publicHome || publicArticle || visibilityPath)
-        ? await withPublicReadScope(() => handler.fetch(request, env, ctx))
+        : publicRender
+        ? await withPublicReadScope(() => handler.fetch(request, env, ctx), request.method)
         : { response: await handler.fetch(request, env, ctx), serverTiming: "" };
     } catch (error) {
       if (requestUrl.pathname !== "/sitemap.xml") throw error;
@@ -71,7 +71,7 @@ const worker = {
     securedResponse.headers.set("X-Content-Type-Options", "nosniff");
     securedResponse.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
     applyArticleCanonical(request, requestUrl, securedResponse);
-    if (visibilityPath) applyProfileNoStore(securedResponse);
+    if (visibilityPath || (publicRender && response.status >= 500)) applyProfileNoStore(securedResponse);
     return securedResponse;
   },
 };

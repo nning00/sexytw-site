@@ -1,49 +1,29 @@
 "use client";
 
 import Script from "next/script";
-import { usePathname } from "next/navigation";
-import { useEffect } from "react";
-
-declare global {
-  interface Window {
-    dataLayer: unknown[];
-    gtag?: (...args: unknown[]) => void;
-  }
-}
+import { usePathname, useSearchParams } from "next/navigation";
+import { Suspense, useEffect } from "react";
+import { publicPagePath, trackLineClick, trackPage } from "@/lib/google-analytics.mjs";
 
 export default function GoogleAnalytics({ measurementId }: { measurementId: string }) {
-  const pathname = usePathname();
+  if (!measurementId) return null;
+  return <Suspense fallback={null}><PageAnalytics measurementId={measurementId} /></Suspense>;
+}
+
+function PageAnalytics({ measurementId }: { measurementId: string }) {
+  const path = publicPagePath(usePathname(), useSearchParams());
 
   useEffect(() => {
-    window.gtag?.("event", "page_view", {
-      page_title: document.title,
-      page_location: window.location.href,
-      page_path: pathname,
-    });
-  }, [pathname]);
-
-  useEffect(() => {
-    const trackLineClick = (event: MouseEvent) => {
-      const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href*='line.me']") : null;
-      if (!target) return;
-      window.gtag?.("event", "line_click", {
-        link_url: target.href,
-        link_text: target.textContent?.trim() ?? "LINE",
-        page_path: window.location.pathname,
-      });
+    trackPage(window, measurementId, path);
+    if (!path) return;
+    const onClick = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (target) trackLineClick(window, measurementId, target);
     };
-    document.addEventListener("click", trackLineClick);
-    return () => document.removeEventListener("click", trackLineClick);
-  }, []);
+    document.addEventListener("click", onClick);
+    return () => document.removeEventListener("click", onClick);
+  }, [measurementId, path]);
 
-  return <>
-    <Script src={`https://www.googletagmanager.com/gtag/js?id=${measurementId}`} strategy="lazyOnload" />
-    <Script id="google-analytics" strategy="afterInteractive">
-      {`window.dataLayer = window.dataLayer || [];
-function gtag(){dataLayer.push(arguments);}
-window.gtag = gtag;
-gtag('js', new Date());
-gtag('config', '${measurementId}', { send_page_view: false });`}
-    </Script>
-  </>;
+  if (!path) return null;
+  return <Script src={`https://www.googletagmanager.com/gtag/js?id=${measurementId}`} strategy="lazyOnload" />;
 }

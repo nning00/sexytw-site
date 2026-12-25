@@ -33,11 +33,11 @@ export default async function Home() {
       acceptedAnswer: { "@type": "Answer", text: faq.answer },
     })),
   };
-  const quickRegionSource = navigation.regions.length ? navigation.regions : fallbackRegions;
-  const quickRegions = quickRegionSource.slice(0, 4).map((region) => ({
-    name: region.name,
-    href: region.cities[0] ? `/regions/${region.slug}/${region.cities[0].slug}` : `/regions/${region.slug}`,
-  }));
+  const quickRegionSource = navigation.regions.length
+    ? navigation.regions
+        .map((region) => ({ ...region, cities: region.cities.filter((city) => city.published) }))
+        .filter((region) => region.cities.length > 0)
+    : fallbackRegions;
   const heroDesktop = optimizedMediaUrl(mediaUrl(settings.homepage.hero_image), 1600, 84);
   const heroMobile = optimizedMediaUrl(mediaUrl(settings.homepage.hero_image_mobile), 800, 82);
   return (
@@ -107,14 +107,14 @@ export default async function Home() {
 
       <nav className="quick-regions" aria-label="熱門地區快速入口">
         <strong><span>EXPLORE</span> 熱門地區</strong>
-        {quickRegions.map((region) => <Link href={region.href} prefetch={false} key={region.href}>{region.name}</Link>)}
+        {quickRegionSource.slice(0, 4).map((region) => <Link href={`/regions/${region.slug}`} prefetch={false} key={region.slug}>{region.name}</Link>)}
       </nav>
 
       <section className="tw-discover section" id="city-directory" aria-labelledby="tw-discover-title">
         <div><p className="eyebrow">FIND YOUR DESTINATION</p><h2 id="tw-discover-title">搜索想預約的城市</h2><p>依地區快速找到想瀏覽的城市與公開形象資訊。</p></div>
         <div className="tw-destination-grid">{quickRegionSource.map((region, index) => <article data-region={region.slug} key={region.slug}>
           <div className="tw-region-card-head"><span className="tw-region-number" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span><span className="tw-region-count">{region.cities.length} 個城市</span></div>
-          <h3><Link className="tw-region-title" href={`/regions/${region.slug}/overview`} prefetch={false}>{region.name}<span aria-hidden="true">↗</span></Link></h3>
+          <h3><Link className="tw-region-title" href={`/regions/${region.slug}`} prefetch={false}>{region.name}<span aria-hidden="true">↗</span></Link></h3>
           <div className="tw-city-links">{region.cities.map(city => <Link key={city.slug} href={`/regions/${region.slug}/${city.slug}`} prefetch={false}>{city.name}</Link>)}</div>
         </article>)}</div>
       </section>

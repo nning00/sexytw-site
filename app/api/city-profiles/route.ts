@@ -14,7 +14,15 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "invalid-request" }, { status: 400 });
   }
 
-  const page = await getPublishedProfilePageForCity(region, city, offset, limit);
+  let page;
+  try {
+    page = await getPublishedProfilePageForCity(region, city, offset, limit);
+  } catch {
+    return NextResponse.json({ error: "temporarily-unavailable" }, {
+      status: 503,
+      headers: { "Cache-Control": "private, no-store, max-age=0", "Retry-After": "60" },
+    });
+  }
   const profiles = page.profiles.map((profile) => ({
     id: profile.id,
     slug: profile.slug,

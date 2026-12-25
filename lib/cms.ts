@@ -3,6 +3,7 @@ import { createPublicClient } from "@/lib/supabase/public";
 import { normalizeImagePosition } from "@/lib/image-position";
 import { mediaUrl } from "@/lib/media-url";
 import { publicReadOnce } from "@/lib/public-read-scope.mjs";
+import { publicRead } from "@/lib/public-read.mjs";
 import { queryHomeArticleCards } from "@/lib/home-article-cards.mjs";
 import { queryCityProfilePage } from "@/lib/city-pagination.mjs";
 import { queryArticleCardIndex } from "@/lib/article-card-index.mjs";
@@ -95,27 +96,27 @@ async function getPublishedProfilePageForCityUncached(regionSlug: string, citySl
   const supabase = createPublicClient({ noStore: true });
   const safeOffset = Math.max(0, Math.floor(offset));
   const safeLimit = Math.min(48, Math.max(1, Math.floor(limit)));
-  const { data: region } = await supabase.from("regions").select("id").eq("slug", regionSlug).eq("published", true).maybeSingle();
+  const { data: region } = await publicRead("region", () => supabase.from("regions").select("id").eq("slug", regionSlug).eq("published", true).maybeSingle());
   if (!region) return { profiles: [] as CmsProfile[], total: 0 };
-  const { data: city } = await supabase.from("cities").select("id").eq("region_id", region.id).eq("slug", citySlug).eq("published", true).maybeSingle();
+  const { data: city } = await publicRead("city", () => supabase.from("cities").select("id").eq("region_id", region.id).eq("slug", citySlug).eq("published", true).maybeSingle());
   if (!city) return { profiles: [] as CmsProfile[], total: 0 };
-  const { data, error, count } = await supabase.from("profile_cities")
+  const { data, error, count } = await publicRead("city-page", () => supabase.from("profile_cities")
     .select("profiles!inner(id,slug,display_name,style,interest,introduction,card_image_path,seo_title,seo_description,updated_at,sort_order,status)", { count: "exact" })
     .eq("city_id", city.id)
     .eq("profiles.status", "published").is("profiles.source_missing_at", null)
     .order("sort_order", { referencedTable: "profiles" })
-    .range(safeOffset, safeOffset + safeLimit - 1);
-  if (error) return { profiles: [] as CmsProfile[], total: 0 };
+    .range(safeOffset, safeOffset + safeLimit - 1));
+  if (error?.code === "PGRST103") return { profiles: [] as CmsProfile[], total: 0 };
   const profiles = (data ?? []).map((row) => row.profiles as unknown as CmsProfile);
   return { profiles, total: count ?? profiles.length };
 }
 
 async function getPublishedProfileUncached(slug: string) {
   const supabase = createPublicClient({ noStore: true });
-  const { data, error } = await supabase.from("profiles")
+  const { data } = await publicRead("profile", () => supabase.from("profiles")
     .select("id,slug,display_name,style,interest,introduction,card_image_path,seo_title,seo_description,updated_at,profile_images(storage_path,alt_text,sort_order)")
-    .eq("slug", slug).eq("status", "published").is("source_missing_at", null).maybeSingle();
-  if (error || !data) return null;
+    .eq("slug", slug).eq("status", "published").is("source_missing_at", null).maybeSingle());
+  if (!data) return null;
   const profile = data as CmsProfile;
   profile.profile_images = [...(profile.profile_images ?? [])].sort((a, b) => a.sort_order - b.sort_order);
   return profile;
@@ -174,22 +175,24 @@ async function getPublicNavigationUncached() {
 
 async function getPublishedArticleUncached(slug: string) {
   const supabase = createPublicClient();
-  const { data, error } = await supabase.from("articles")
+  const load = () => supabase.from("articles")
     .select("id,slug,title,excerpt,category,category_id,is_featured,featured_order,content,cover_image_path,cover_image_alt,seo_title,seo_description,published_at,updated_at,article_categories(id,name,slug,sort_order,published,seo_title,seo_description),article_images(id,storage_path,alt_text,sort_order)")
     .eq("slug", slug).eq("status", "published").maybeSingle();
-  if (!error && data) {
-    const article = data as unknown as CmsArticle;
-    article.article_images = [...(article.article_images ?? [])].sort((a, b) => a.sort_order - b.sort_order);
-    return article;
-  }
-  const { data: legacyData, error: legacyError } = await supabase.from("articles").select("id,slug,title,excerpt,category,content,cover_image_path,seo_title,seo_description,published_at,updated_at").eq("slug", slug).eq("status", "published").maybeSingle();
-  return legacyError || !legacyData ? null : legacyData as CmsArticle;
+  const legacy = () => supabase.from("articles")
+    .select("id,slug,title,excerpt,category,content,cover_image_path,seo_title,seo_description,published_at,updated_at")
+    .eq("slug", slug).eq("status", "published").maybeSingle();
+  const { data } = await publicRead("article", load, legacy);
+  if (!data) return null;
+  const article = data as unknown as CmsArticle;
+  article.article_images = [...(article.article_images ?? [])].sort((a, b) => a.sort_order - b.sort_order);
+  return article;
 }
 
 async function getArticleCategoriesUncached() {
   const supabase = createPublicClient();
-  const { data, error } = await supabase.from("article_categories").select("id,name,slug,sort_order,published,seo_title,seo_description").eq("published", true).order("sort_order").order("name");
-  return error ? [] as ArticleCategory[] : (data ?? []) as ArticleCategory[];
+  const { data } = await publicRead("article-categories", () => supabase.from("article_categories")
+    .select("id,name,slug,sort_order,published,seo_title,seo_description").eq("published", true).order("sort_order").order("name"));
+  return data as ArticleCategory[];
 }
 
 export function articleParagraphs(content: unknown) {
@@ -276,9 +279,9 @@ const cachedArticleCardIndex = unstable_cache(async (limit?: number) => queryArt
 export const getArticleCardIndex = (limit?: number) => publicReadOnce("articles:cards:" + JSON.stringify(limit ?? null), () => cachedArticleCardIndex(limit)) as Promise<ArticleCard[]>;
 const cachedPublicNavigation = unstable_cache(getPublicNavigationUncached, ["public-navigation"], { ...cacheOptions, tags: ["regions", "articles"] });
 export const getPublicNavigation = () => publicReadOnce("cms_navigation", cachedPublicNavigation) as ReturnType<typeof cachedPublicNavigation>;
-const cachedPublishedArticle = unstable_cache(getPublishedArticleUncached, ["published-article"], { ...cacheOptions, tags: ["articles"] });
+const cachedPublishedArticle = unstable_cache(getPublishedArticleUncached, ["published-article-v2"], { ...cacheOptions, tags: ["articles"] });
 export const getPublishedArticle = (slug: string) => publicReadOnce("articles:detail:" + slug, () => cachedPublishedArticle(slug)) as ReturnType<typeof cachedPublishedArticle>;
-const cachedArticleCategories = unstable_cache(getArticleCategoriesUncached, ["article-categories"], { ...cacheOptions, tags: ["articles", "article-categories"] });
+const cachedArticleCategories = unstable_cache(getArticleCategoriesUncached, ["article-categories-v2"], { ...cacheOptions, tags: ["articles", "article-categories"] });
 export const getArticleCategories = () => publicReadOnce("cms_article_categories", cachedArticleCategories) as ReturnType<typeof cachedArticleCategories>;
 export async function getSiteSettings() {
   return (await getPublicSettingsBundle()).settings;
