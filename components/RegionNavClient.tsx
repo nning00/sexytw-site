@@ -110,9 +110,10 @@ export default function RegionNavClient({ regions, articles, hotArticlesLabel }:
   } as CSSProperties;
 
   return <nav className="region-nav" aria-label="地區專區選單">
-    {regions.map((region) => <div className={`region-dropdown${openRegion === region.slug ? " is-open" : ""}`} key={region.slug}>
+    {regions.filter((region) => region.cities.length > 0).map((region) => <div className={`region-dropdown${openRegion === region.slug ? " is-open" : ""}`} key={region.slug}>
       <button className="region-dropdown-trigger" type="button" aria-controls={openRegion === region.slug ? menuId : undefined} aria-expanded={openRegion === region.slug} onClick={(event) => toggleRegion(event, region.slug)}>{region.name}<span aria-hidden="true">⌄</span></button>
       {openRegion === region.slug && typeof document !== "undefined" && createPortal(<div ref={menuRef} id={menuId} className="region-dropdown-menu" style={menuStyle}>
+        <Link prefetch={false} href={`/regions/${region.slug}`} onClick={() => setOpenRegion(null)}><strong>{region.name}總覽</strong></Link>
         {region.cities.map((city) => <Link prefetch={false} href={`/regions/${region.slug}/${city.slug}`} key={`${region.slug}-${city.slug}`} onClick={() => setOpenRegion(null)}>{city.name}</Link>)}
       </div>, document.body)}
     </div>)}

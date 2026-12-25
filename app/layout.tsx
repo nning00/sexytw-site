@@ -23,7 +23,6 @@ function metadataDescription(value: string | undefined) {
 
 export async function generateMetadata(): Promise<Metadata> {
   const settings = await getSiteSettings();
-  const faviconUrl = mediaUrl(settings.brand.favicon_image);
   const description = metadataDescription(settings.seo.default_description);
   return {
   metadataBase: new URL(siteUrl),
@@ -34,11 +33,6 @@ export async function generateMetadata(): Promise<Metadata> {
   authors: [{ name: settings.brand.name }],
   creator: settings.brand.name,
   applicationName: settings.brand.name,
-  icons: {
-    icon: [{ url: faviconUrl }],
-    shortcut: faviconUrl,
-    apple: faviconUrl,
-  },
   formatDetection: { telephone: false },
   openGraph: completeOpenGraph({
     url: "/",
@@ -60,6 +54,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const settings = await getSiteSettings();
   const logoUrl = absoluteUrl(mediaUrl(settings.brand.logo_image));
+  const faviconUrl = absoluteUrl(mediaUrl(settings.brand.favicon_image));
   const organizationId = `${siteUrl}/#organization`;
   const structuredData = {
     "@context": "https://schema.org",
@@ -83,10 +78,14 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   };
   return (
     <html lang="zh-Hant" data-scroll-behavior="smooth">
-      {supabaseOrigin && <head>
-        <link rel="preconnect" href={supabaseOrigin} crossOrigin="anonymous" />
-        <link rel="dns-prefetch" href={supabaseOrigin} />
-      </head>}
+      <head>
+        {/* Site-wide links avoid vinext's per-route pathname:hash streamed icon keys. */}
+        <link rel="icon" href={faviconUrl} />
+        <link rel="shortcut icon" href={faviconUrl} />
+        <link rel="apple-touch-icon" href={faviconUrl} />
+        {supabaseOrigin && <link rel="preconnect" href={supabaseOrigin} crossOrigin="anonymous" />}
+        {supabaseOrigin && <link rel="dns-prefetch" href={supabaseOrigin} />}
+      </head>
       <body>
         <JsonLd data={structuredData} />
         <GoogleAnalytics measurementId={gaMeasurementId} />

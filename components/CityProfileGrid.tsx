@@ -1,6 +1,6 @@
 import Link from "next/link";
 import OptimizedMediaImage from "@/components/OptimizedMediaImage";
-import { CITY_PAGE_SIZE, cityPageNumbers, cityPagePath, cityPageDirectory } from "@/lib/city-pagination.mjs";
+import { CITY_PAGE_SIZE, cityPageNumbers, cityPagePath, cityPageDirectory } from "@/lib/city-page-path.mjs";
 
 export type CityProfileCard = {
   id: string;

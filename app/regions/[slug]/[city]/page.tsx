@@ -9,6 +9,7 @@ import MobileMenu from "@/components/MobileMenu";
 import { getContentSettings, getPublishedCityCardPage, getSiteSettings, mediaUrl } from "@/lib/cms";
 import { CITY_PAGE_SIZE, parseCityPage, cityPagePath } from "@/lib/city-pagination.mjs";
 import { publicReadOnce } from "@/lib/public-read-scope.mjs";
+import { publicRead } from "@/lib/public-read.mjs";
 import { createPublicClient } from "@/lib/supabase/public";
 import { completeOpenGraph } from "@/lib/seo-metadata";
 import JsonLd from "@/components/JsonLd";
@@ -36,9 +37,7 @@ const getLocationCached = unstable_cache(async (regionSlug: string, citySlug: st
       .eq("slug", regionSlug)
       .eq("published", true)
       .maybeSingle();
-  let result = await loadRegion();
-  if (result.error) result = await loadRegion();
-  if (result.error) throw result.error;
+  const result = await publicRead("city", loadRegion);
   const dbRegion = result.data;
   if (dbRegion) {
     const dbCity = (dbRegion.cities ?? []).find((item) => item.slug === citySlug && item.published) ?? null;
@@ -91,13 +90,14 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
       imageAlt: `${name}合法形象展示照片`,
     };
   });
+  const regionUrl = `/regions/${region.slug}`;
   const cityUrl = cityPagePath(region.slug, city.slug, page);
   const cityStructuredData = {
     "@context": "https://schema.org",
     "@graph": [
       breadcrumbStructuredData([
         { name: "首頁", path: "/" },
-        { name: region.name, path: `/regions/${region.slug}/overview` },
+        { name: region.name, path: regionUrl },
         { name: city.name, path: cityUrl },
       ]),
       {
@@ -125,13 +125,13 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
       <header className="detail-header">
         <MobileMenu />
         <Link className="brand" href="/"><BrandMark /><span>{settings.brand.name}</span></Link>
-        <DetailHeaderActions backHref={`/regions/${region.slug}/overview`} backLabel={`返回${region.name}`} lineUrl={settings.brand.line_url} lineLabel={settings.navigation.line_cta} />
+        <DetailHeaderActions backHref={regionUrl} backLabel={`返回${region.name}`} lineUrl={settings.brand.line_url} lineLabel={settings.navigation.line_cta} />
       </header>
       <RegionNav />
       <main className="city-page">
       <section className="profile-section section">
         <div className="section-heading">
-          <div className="article-breadcrumbs"><Link href="/">首頁</Link><span>/</span><Link href={`/regions/${region.slug}/overview`}>{region.name}</Link><span>/</span><strong>{city.name}</strong></div>
+          <div className="article-breadcrumbs"><Link href="/">首頁</Link><span>/</span><Link href={regionUrl}>{region.name}</Link><span>/</span><strong>{city.name}</strong></div>
           <h1>{city.page_title || `${city.name}地區精選資訊`}{page > 1 && <span className="city-page-heading">第 {page} 頁</span>}</h1>
           <p>{city.gallery_description || `瀏覽${city.name}地區的成人形象介紹與公開資訊；實際內容與可安排情況，請透過正式聯絡方式確認。`}</p>
         </div>

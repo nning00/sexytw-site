@@ -12,12 +12,14 @@ import DetailHeaderActions from "@/components/DetailHeaderActions";
 import { getSiteSettings, mediaUrl } from "@/lib/cms";
 import { completeOpenGraph } from "@/lib/seo-metadata";
 import { createPublicClient } from "@/lib/supabase/public";
+import { publicRead } from "@/lib/public-read.mjs";
+import { publicReadOnce } from "@/lib/public-read-scope.mjs";
 import { absoluteUrl, breadcrumbStructuredData, imageStructuredData } from "@/lib/structured-data";
 
 export const revalidate = 300;
 export const dynamicParams = true;
 
-const getRegionOverview = unstable_cache(async (slug: string) => {
+const cachedRegionOverview = unstable_cache(async (slug: string) => {
   const supabase = createPublicClient();
   const load = () => supabase
     .from("regions")
@@ -25,16 +27,17 @@ const getRegionOverview = unstable_cache(async (slug: string) => {
     .eq("slug", slug)
     .eq("published", true)
     .maybeSingle();
-  let result = await load();
-  if (result.error) result = await load();
-  if (result.error || !result.data) return null;
+  const result = await publicRead("region", load);
+  if (!result.data) return null;
   return {
     ...result.data,
     cities: [...(result.data.cities ?? [])]
       .filter((city) => city.published)
       .sort((a, b) => a.sort_order - b.sort_order),
   };
-}, ["public-region-overview"], { revalidate: 300, tags: ["regions"] });
+}, ["public-region-overview-v2"], { revalidate: 300, tags: ["regions"] });
+const getRegionOverview = (slug: string) => publicReadOnce("profiles:region:" + slug,
+  () => cachedRegionOverview(slug)) as ReturnType<typeof cachedRegionOverview>;
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
