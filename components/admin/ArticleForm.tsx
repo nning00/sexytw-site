@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { prepareImageForUpload } from "@/lib/image-upload";
 import { refreshPublicContent } from "@/lib/refresh-public-content";
 import { parseArticleSaveResponse } from "@/lib/json-payload.mjs";
+import { createClient } from "@/lib/supabase/client";
+import { cleanupReplacedMedia } from "@/lib/cleanup-replaced-media.mjs";
 
 type Category = { id: string; name: string };
 type ExistingImage = { id: string; storage_path: string; alt_text: string | null; sort_order: number };
@@ -12,8 +14,12 @@ type ArticleData = {
   id?: string; slug: string; title: string; excerpt: string | null; category: string | null;
   category_id?: string | null; is_featured?: boolean; featured_order?: number; content: unknown;
   cover_image_path: string | null; cover_image_alt?: string | null; status: string; sort_order: number;
-  seo_title: string | null; seo_description: string | null; published_at?: string | null;
+  seo_title: string | null; seo_description: string | null; published_at?: string | null; updated_at?: string;
 };
+
+function isPathList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(path => typeof path === "string" && path.length > 0);
+}
 
 export default function ArticleForm({ initial, categories, existingImages = [] }: { initial?: ArticleData; categories: Category[]; existingImages?: ExistingImage[] }) {
   const router = useRouter();
@@ -49,6 +55,7 @@ export default function ArticleForm({ initial, categories, existingImages = [] }
     form.set("initial_status", initial?.status ?? "");
     form.set("initial_published_at", initial?.published_at ?? "");
     form.set("initial_cover_image_path", initial?.cover_image_path ?? "");
+    form.set("initial_updated_at", initial?.updated_at ?? "");
     form.set("category_name", selectedCategory?.name ?? "");
     form.set("existing_images", JSON.stringify(existingImages.map(({ id, storage_path }) => ({ id, storage_path }))));
     form.set("upload_rows", uploadRows.join(","));
@@ -58,10 +65,20 @@ export default function ArticleForm({ initial, categories, existingImages = [] }
       body: form,
       signal: AbortSignal.timeout(60_000),
     });
-    const result = parseArticleSaveResponse(await response.json().catch(() => null));
+    const body = await response.json().catch(() => null);
+    const result = parseArticleSaveResponse(body);
     if (!response.ok || !result.ok) throw new Error(result.error || "儲存請求失敗，請稍後再試。");
 
-    await refreshPublicContent(["articles"], result.indexNowPaths ?? []).catch(() => undefined);
+    try {
+      await refreshPublicContent(["articles"], result.indexNowPaths ?? []);
+      const cleanup = body && typeof body === "object" && "cleanup" in body ? body.cleanup : null;
+      if (cleanup && typeof cleanup === "object" && "oldPaths" in cleanup && "newPaths" in cleanup &&
+          isPathList(cleanup.oldPaths) && cleanup.oldPaths.length && isPathList(cleanup.newPaths)) {
+        await cleanupReplacedMedia(createClient(), cleanup.oldPaths, cleanup.newPaths);
+      }
+    } catch {
+      // The article is already saved. Keep old files when revalidation is uncertain.
+    }
     router.push("/admin/articles"); router.refresh();
     } catch (error) {
       setMessage(`儲存失敗：${error instanceof Error ? error.message : "請稍後再試"}`);

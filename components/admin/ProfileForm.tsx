@@ -6,12 +6,40 @@ import { createClient } from "@/lib/supabase/client";
 import { parseProfileDetails, profileDetailKeys, serializeProfileDetails, type ProfileDetailKey, type ProfileDetails } from "@/lib/profile-details";
 import { LONG_IMAGE_CACHE_SECONDS, prepareImageForUpload } from "@/lib/image-upload";
 import { refreshPublicContent } from "@/lib/refresh-public-content";
-import { isOwnedMediaPath, scopedMediaPath } from "@/lib/site-instance";
+import { scopedMediaPath } from "@/lib/site-instance";
+import { cleanupReplacedMedia } from "@/lib/cleanup-replaced-media.mjs";
 
-type ProfileData = { id?: string; slug: string; display_name: string; style: string | null; interest: string | null; introduction: string | null; card_image_path: string | null; status: string; sort_order: number; seo_title: string | null; seo_description: string | null; adult_review_status?: "pending" | "verified" | "rejected" | null };
+type ProfileData = { id?: string; updated_at?: string; slug: string; display_name: string; style: string | null; interest: string | null; introduction: string | null; card_image_path: string | null; status: string; sort_order: number; seo_title: string | null; seo_description: string | null; adult_review_status?: "pending" | "verified" | "rejected" | null };
 type CityOption = { id: string; name: string; regionName: string };
 type ExistingImage = { id: string; storage_path: string; alt_text: string | null; sort_order: number };
 const isVideoPath = (path: string) => /\.(mp4|webm)$/i.test(path);
+const mediaConflict = "形象或相簿已變更，請重新整理後再操作。";
+type Client = ReturnType<typeof createClient>;
+
+async function currentMedia(supabase: Client, profile: ProfileData | undefined, expected: ExistingImage[]) {
+  if (!profile?.id) return { card: null, updatedAt: "", images: [] };
+  const { data, error } = await supabase.from("profiles")
+    .select("card_image_path,updated_at,profile_images(id,storage_path)")
+    .eq("id", profile.id).single();
+  if (error || !data?.updated_at || (profile.updated_at && data.updated_at !== profile.updated_at) ||
+      data.card_image_path !== profile.card_image_path || !Array.isArray(data.profile_images)) throw new Error(mediaConflict);
+  const images: Pick<ExistingImage, "id" | "storage_path">[] = data.profile_images;
+  if (expected.length !== images.length ||
+      !images.every(row => expected.some(item => item.id === row.id && item.storage_path === row.storage_path))) {
+    throw new Error(mediaConflict);
+  }
+  return { card: data.card_image_path as string | null, updatedAt: data.updated_at as string, images };
+}
+
+async function refreshAndCleanup(supabase: Client, oldPaths: (string | null)[], newPaths: string[]) {
+  try {
+    await refreshPublicContent(["profiles", "regions"]);
+    const photos = oldPaths.filter((path): path is string => !!path && !isVideoPath(path));
+    if (photos.length) await cleanupReplacedMedia(supabase, photos, newPaths);
+  } catch {
+    // A cache failure is not a failed save. Keep all files if in doubt.
+  }
+}
 
 export default function ProfileForm({ initial, cities = [], initialCityIds = [], defaultSortOrder = 0, existingImages = [], detailLabels, suggestedSlug = "", returnCityId = "" }: { initial?: ProfileData; cities?: CityOption[]; initialCityIds?: string[]; defaultSortOrder?: number; existingImages?: ExistingImage[]; detailLabels: Record<ProfileDetailKey, string>; suggestedSlug?: string; returnCityId?: string }) {
   const router = useRouter();
@@ -21,20 +49,22 @@ export default function ProfileForm({ initial, cities = [], initialCityIds = [],
 
   async function deleteProfile() {
     if (!initial?.id) return;
-    const confirmed = window.confirm(`確定要永久刪除「${initial.display_name}」嗎？\n\n主圖片、相簿照片、影片及城市關聯都會一併刪除，且無法復原。`);
+    const confirmed = window.confirm(`確定要永久刪除「${initial.display_name}」嗎？\n\n形象、相簿及城市關聯會一併刪除，且無法復原。共用或無法確認用途的檔案會保留。`);
     if (!confirmed) return;
     setSaving(true); setMessage("");
-    const supabase = createClient();
-    const storagePaths = [initial.card_image_path, ...existingImages.map((item) => item.storage_path)]
-      .filter(isOwnedMediaPath);
-    if (storagePaths.length) {
-      const { error: storageError } = await supabase.storage.from("site-media").remove(storagePaths);
-      if (storageError) { setMessage(`刪除媒體失敗：${storageError.message}`); setSaving(false); return; }
+    try {
+      const supabase = createClient();
+      const current = await currentMedia(supabase, initial, existingImages);
+      const { data, error } = await supabase.from("profiles").delete()
+        .eq("id", initial.id).eq("updated_at", current.updatedAt).select("id,card_image_path").single();
+      if (error || data?.id !== initial.id || data.card_image_path !== current.card) throw new Error(mediaConflict);
+      await refreshAndCleanup(supabase, [current.card, ...current.images.map(image => image.storage_path)], []);
+      router.push(`/admin/profiles${returnCityId ? `?city=${returnCityId}` : ""}`); router.refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "刪除形象失敗，請重新整理後確認。");
+    } finally {
+      setSaving(false);
     }
-    const { error } = await supabase.from("profiles").delete().eq("id", initial.id);
-    if (error) { setMessage(`刪除形象失敗：${error.message}`); setSaving(false); return; }
-    await refreshPublicContent(["profiles", "regions"]).catch(() => undefined);
-    router.push(`/admin/profiles${returnCityId ? `?city=${returnCityId}` : ""}`); router.refresh();
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -51,7 +81,15 @@ export default function ProfileForm({ initial, cities = [], initialCityIds = [],
       setMessage(`網址代稱「${slug}」已被「${duplicate.display_name}」使用，請改成其他代稱，例如下一個編號。`);
       setSaving(false); return;
     }
-    let imagePath = initial?.card_image_path ?? null;
+    const videoValue = form.get("profile_video");
+    const newVideo = videoValue instanceof File && videoValue.size > 0 ? videoValue : null;
+    if (newVideo && newVideo.size > 50 * 1024 * 1024) {
+      setMessage("影片超過 50 MB，請先壓縮後再上傳。"); return;
+    }
+    const current = await currentMedia(supabase, initial, existingImages);
+    const oldPaths: string[] = [];
+    const newPaths: string[] = [];
+    let imagePath = current.card;
     const file = form.get("image") as File;
     if (file?.size) {
       const prepared = await prepareImageForUpload(file);
@@ -63,6 +101,7 @@ export default function ProfileForm({ initial, cities = [], initialCityIds = [],
       });
       if (uploadError) { setMessage(`圖片上傳失敗：${uploadError.message}`); setSaving(false); return; }
       imagePath = path;
+      newPaths.push(path);
     }
     const payload = {
       slug, display_name: String(form.get("display_name") ?? "").trim(),
@@ -74,33 +113,22 @@ export default function ProfileForm({ initial, cities = [], initialCityIds = [],
       seo_title: String(form.get("seo_title") ?? "").trim(), seo_description: String(form.get("seo_description") ?? "").trim(),
     };
     const result = initial?.id
-      ? await supabase.from("profiles").update(payload).eq("id", initial.id).select("id").single()
-      : await supabase.from("profiles").insert(payload).select("id").single();
+      ? await supabase.from("profiles").update(payload).eq("id", initial.id).eq("updated_at", current.updatedAt).select("id,card_image_path").single()
+      : await supabase.from("profiles").insert(payload).select("id,card_image_path").single();
     if (result.error) {
+      if (result.error.code === "PGRST116") throw new Error(mediaConflict);
       const errorMessage = result.error.code === "23505" ? `網址代稱「${slug}」已被使用，請更換一個不重複的代稱。` : `儲存失敗：${result.error.message}`;
       setMessage(errorMessage); setSaving(false); return;
     }
-    const profileId = initial?.id ?? result.data.id;
+    if (!result.data?.id || result.data.card_image_path !== imagePath) throw new Error(mediaConflict);
+    const profileId = result.data.id;
+    if (current.card && imagePath !== current.card) oldPaths.push(current.card);
     const cityIds = form.getAll("city_ids").map(String);
     const { error: removeError } = await supabase.from("profile_cities").delete().eq("profile_id", profileId);
     if (removeError) { setMessage(`地區更新失敗：${removeError.message}`); setSaving(false); return; }
     if (cityIds.length) {
       const { error: cityError } = await supabase.from("profile_cities").insert(cityIds.map((city_id) => ({ profile_id: profileId, city_id })));
       if (cityError) { setMessage(`地區更新失敗：${cityError.message}`); setSaving(false); return; }
-    }
-    const videoValue = form.get("profile_video");
-    const newVideo = videoValue instanceof File && videoValue.size > 0 ? videoValue : null;
-    if (newVideo && newVideo.size > 50 * 1024 * 1024) {
-      setMessage("影片超過 50 MB，請先壓縮後再上傳。"); setSaving(false); return;
-    }
-    for (const image of existingImages) {
-      if (form.get(`remove_image_${image.id}`) || (newVideo && isVideoPath(image.storage_path))) {
-        const { error: deleteRowError } = await supabase.from("profile_images").delete().eq("id", image.id);
-        if (deleteRowError) { setMessage(`相簿更新失敗：${deleteRowError.message}`); setSaving(false); return; }
-        if (isOwnedMediaPath(image.storage_path)) await supabase.storage.from("site-media").remove([image.storage_path]);
-      } else {
-        await supabase.from("profile_images").update({ alt_text: String(form.get(`alt_${image.id}`) ?? "").trim() }).eq("id", image.id);
-      }
     }
     const pendingImages = uploadRows.flatMap((row) => {
       const galleryFile = form.get(`gallery_image_${row}`);
@@ -117,11 +145,15 @@ export default function ProfileForm({ initial, cities = [], initialCityIds = [],
         cacheControl: LONG_IMAGE_CACHE_SECONDS,
       });
       if (galleryUploadError) { setMessage(`相簿上傳失敗：${galleryUploadError.message}`); setSaving(false); return; }
-      const { error: imageRowError } = await supabase.from("profile_images").insert({ profile_id: profileId, storage_path: storagePath, alt_text: pendingImage.alt || payload.display_name, sort_order: existingImages.length + index + 1 });
-      if (imageRowError) { setMessage(`相簿儲存失敗：${imageRowError.message}`); setSaving(false); return; }
+      const { data: inserted, error: imageRowError } = await supabase.from("profile_images")
+        .insert({ profile_id: profileId, storage_path: storagePath, alt_text: pendingImage.alt || payload.display_name, sort_order: existingImages.length + index + 1 })
+        .select("storage_path").single();
+      if (imageRowError || inserted?.storage_path !== storagePath) throw new Error("相簿儲存失敗，請重新整理後確認。");
+      newPaths.push(storagePath);
       if (!imagePath && index === 0) {
-        const { error: coverError } = await supabase.from("profiles").update({ card_image_path: storagePath }).eq("id", profileId);
-        if (coverError) { setMessage(`封面設定失敗：${coverError.message}`); setSaving(false); return; }
+        const { data: cover, error: coverError } = await supabase.from("profiles").update({ card_image_path: storagePath })
+          .eq("id", profileId).is("card_image_path", null).select("card_image_path").single();
+        if (coverError || cover?.card_image_path !== storagePath) throw new Error(mediaConflict);
         imagePath = storagePath;
       }
     }
@@ -134,11 +166,23 @@ export default function ProfileForm({ initial, cities = [], initialCityIds = [],
         setMessage(`影片上傳失敗：${hint}`); setSaving(false); return;
       }
       const videoDescription = String(form.get("profile_video_description") ?? "").trim();
-      const { error: videoRowError } = await supabase.from("profile_images").insert({ profile_id: profileId, storage_path: storagePath, alt_text: videoDescription || `${payload.display_name}形象影片`, sort_order: existingImages.length + pendingImages.length + 1 });
-      if (videoRowError) { setMessage(`影片儲存失敗：${videoRowError.message}`); setSaving(false); return; }
+      const { data: inserted, error: videoRowError } = await supabase.from("profile_images")
+        .insert({ profile_id: profileId, storage_path: storagePath, alt_text: videoDescription || `${payload.display_name}形象影片`, sort_order: existingImages.length + pendingImages.length + 1 })
+        .select("storage_path").single();
+      if (videoRowError || inserted?.storage_path !== storagePath) throw new Error("影片儲存失敗，請重新整理後確認。");
+    }
+    // Do not remove old gallery rows before the replacement uploads are saved.
+    for (const image of current.images) {
+      const remove = form.get(`remove_image_${image.id}`) === "on" || (newVideo && isVideoPath(image.storage_path));
+      const table = supabase.from("profile_images");
+      const change = remove ? table.delete() : table.update({ alt_text: String(form.get(`alt_${image.id}`) ?? "").trim() });
+      const { data, error } = await change.eq("profile_id", profileId).eq("id", image.id)
+        .eq("storage_path", image.storage_path).select("storage_path").single();
+      if (error || data?.storage_path !== image.storage_path) throw new Error(mediaConflict);
+      if (remove) oldPaths.push(data.storage_path);
     }
     const destinationCityId = returnCityId || cityIds[0] || "";
-    await refreshPublicContent(["profiles", "regions"]).catch(() => undefined);
+    await refreshAndCleanup(supabase, oldPaths, newPaths);
     router.push(initial?.adult_review_status === "pending" ? "/admin/profiles/adult-review" : `/admin/profiles${destinationCityId ? `?city=${destinationCityId}` : ""}`); router.refresh();
     } catch (error) {
       setMessage(`儲存失敗：${error instanceof Error ? error.message : "請稍後再試"}`);

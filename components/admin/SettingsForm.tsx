@@ -5,25 +5,38 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { LONG_IMAGE_CACHE_SECONDS, prepareImageForUpload } from "@/lib/image-upload";
 import { refreshPublicContent } from "@/lib/refresh-public-content";
+import { cleanupReplacedMedia } from "@/lib/cleanup-replaced-media.mjs";
 import { scopedMediaPath } from "@/lib/site-instance";
 import { imagePositionOptions } from "@/lib/image-position";
 
 type Settings = Awaited<ReturnType<typeof import("@/lib/cms").getSiteSettings>>;
-export default function SettingsForm({ settings }: { settings: Settings }) {
+function imagePaths({ brand, homepage, gallery }: Partial<Settings>) {
+  const desktop = homepage?.hero_image;
+  const mobile = homepage?.hero_image_mobile || (desktop !== "/placeholders/hero.svg" ? desktop : undefined);
+  return [brand?.logo_image, brand?.favicon_image, desktop, mobile, homepage?.promise_image,
+    ...(gallery?.images ?? []).map((item) => item?.src)];
+}
+
+export default function SettingsForm({ settings: initial }: { settings: Settings }) {
+  const [settings, setSettings] = useState(initial);
   const router = useRouter();
   const [saving, setSaving] = useState(false); const [message, setMessage] = useState("");
   async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setSaving(true); setMessage("");
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true); setMessage("");
     try {
-    const form = new FormData(event.currentTarget); const supabase = createClient();
+    const editor = event.currentTarget;
+    const form = new FormData(editor); const supabase = createClient();
     async function uploadPrepared(prepared: Pick<Awaited<ReturnType<typeof prepareImageForUpload>>, "file" | "extension">) {
       const path = scopedMediaPath(`settings/${crypto.randomUUID()}.${prepared.extension}`);
-      const { error } = await supabase.storage.from("site-media").upload(path, prepared.file, {
+      const { data, error } = await supabase.storage.from("site-media").upload(path, prepared.file, {
         upsert: false,
         contentType: prepared.file.type,
         cacheControl: LONG_IMAGE_CACHE_SECONDS,
       });
       if (error) throw error;
+      if (data?.path !== path) throw new Error("無法確認圖片上傳結果。");
       return path;
     }
     async function upload(name: string, current: string, optimize = true) {
@@ -37,18 +50,19 @@ export default function SettingsForm({ settings }: { settings: Settings }) {
     let heroImage = settings.homepage.hero_image; let heroMobileImage = settings.homepage.hero_image_mobile; let promiseImage: string; let logoImage: string; let faviconImage: string; const galleryImages = [...settings.gallery.images];
     try {
       const heroFile = form.get("hero_image") as File;
+      const heroMobileFile = form.get("hero_image_mobile") as File;
       if (heroFile?.size) {
         const [desktopPrepared, mobilePrepared] = await Promise.all([
           prepareImageForUpload(heroFile, { maxEdge: 1600, quality: 0.8 }),
-          prepareImageForUpload(heroFile, { maxEdge: 900, quality: 0.72 }),
+          heroMobileFile?.size
+            ? prepareImageForUpload(heroMobileFile, { maxEdge: 1000, quality: 0.76 })
+            : prepareImageForUpload(heroFile, { maxEdge: 900, quality: 0.72 }),
         ]);
         [heroImage, heroMobileImage] = await Promise.all([
           uploadPrepared(desktopPrepared),
           uploadPrepared(mobilePrepared),
         ]);
-      }
-      const heroMobileFile = form.get("hero_image_mobile") as File;
-      if (heroMobileFile?.size) {
+      } else if (heroMobileFile?.size) {
         heroMobileImage = await uploadPrepared(await prepareImageForUpload(heroMobileFile, { maxEdge: 1000, quality: 0.76 }));
       }
       promiseImage = await upload("promise_image", settings.homepage.promise_image);
@@ -69,14 +83,38 @@ export default function SettingsForm({ settings }: { settings: Settings }) {
       { key: "homepage", value: { hero_title: String(form.get("hero_title")), hero_text: String(form.get("hero_text")), hero_primary_cta: String(form.get("hero_primary_cta")), hero_secondary_cta: settings.homepage.hero_secondary_cta, adult_note: String(form.get("adult_note")), photo_badge: settings.homepage.photo_badge, hero_image: heroImage, hero_image_mobile: heroMobileImage, hero_image_alt: String(form.get("hero_image_alt")), hero_image_position_desktop: String(form.get("hero_image_position_desktop")), hero_image_position_mobile: String(form.get("hero_image_position_mobile")), intro_title: String(form.get("intro_title")), intro_text: String(form.get("intro_text")), intro_legal_text: String(form.get("intro_legal_text")), services_title: String(form.get("services_title")), services_description: String(form.get("services_description")), promise_title: String(form.get("promise_title")), promise_image: promiseImage, promise_image_alt: String(form.get("promise_image_alt")), promise_image_position_desktop: String(form.get("promise_image_position_desktop")), promise_image_position_mobile: String(form.get("promise_image_position_mobile")), promise_one_title: String(form.get("promise_one_title")), promise_one_text: String(form.get("promise_one_text")), promise_two_title: String(form.get("promise_two_title")), promise_two_text: String(form.get("promise_two_text")), promise_three_title: String(form.get("promise_three_title")), promise_three_text: String(form.get("promise_three_text")), faq_title: String(form.get("faq_title")), faq_description: String(form.get("faq_description")), contact_title: String(form.get("contact_title")), contact_text: String(form.get("contact_text")) } },
       { key: "gallery", value: { title: String(form.get("gallery_title")), description: String(form.get("gallery_description")), images: galleryImages } },
     ];
-    const { error } = await supabase.from("site_settings").upsert(rows, { onConflict: "key" });
-    if (error) { setSaving(false); setMessage(`儲存失敗：${error.message}`); return; }
+    const before = imagePaths(settings);
+    const { data: current, error: readError } = await supabase.from("site_settings")
+      .select("key,value").in("key", ["brand", "homepage", "gallery"]);
+    if (readError || !current) throw readError ?? new Error("無法確認目前的圖片設定。");
+    const stored = imagePaths(Object.fromEntries(current.map(row => [row.key, row.value])));
+    // The CMS fills absent slots with local placeholders. Never restore stale uploaded paths.
+    if (stored.length > before.length || before.some((path, index) =>
+      stored[index] !== path && (stored[index] || !path?.startsWith("/placeholders/")))) {
+      throw new Error("圖片設定已變更，請重新整理後再編輯。");
+    }
+    const { data: saved, error } = await supabase.from("site_settings").upsert(rows, { onConflict: "key" }).select("key,value");
+    if (error) throw error;
+    const next = { ...settings,
+      brand: { ...settings.brand, logo_image: logoImage, favicon_image: faviconImage },
+      homepage: { ...settings.homepage, hero_image: heroImage, hero_image_mobile: heroMobileImage, promise_image: promiseImage },
+      gallery: { ...settings.gallery, images: galleryImages },
+    };
+    const after = imagePaths(next);
+    if (!saved || saved.length !== rows.length || rows.some(row => !saved.some(item => item.key === row.key)) ||
+      JSON.stringify(imagePaths(Object.fromEntries(saved.map(row => [row.key, row.value])))) !== JSON.stringify(after)) {
+      throw new Error("無法確認設定是否完整儲存，請重新整理後再檢查。");
+    }
+    setSettings(next);
+    editor.querySelectorAll<HTMLInputElement>('input[type="file"]').forEach(input => { input.value = ""; });
     try {
       await refreshPublicContent(["site-settings"]);
+      const replaced = [...new Set(before)].filter(path => path && !after.includes(path));
+      if (replaced.length) await cleanupReplacedMedia(supabase, replaced, after.filter(path => !before.includes(path)));
       router.refresh();
       setMessage("已儲存，前台重新整理後會立即顯示變更。");
     } catch (refreshError) {
-      setMessage(refreshError instanceof Error ? refreshError.message : "已儲存，但網站快取更新失敗。");
+      setMessage(refreshError instanceof Error ? `已儲存，但${refreshError.message}` : "已儲存，但網站快取更新失敗。");
     }
     } catch (error) {
       setMessage(`儲存失敗：${error instanceof Error ? error.message : "請稍後再試"}`);

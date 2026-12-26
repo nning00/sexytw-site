@@ -7,7 +7,8 @@ import { createClient } from "@/lib/supabase/client";
 import { LONG_IMAGE_CACHE_SECONDS, prepareImageForUpload } from "@/lib/image-upload";
 import { refreshPublicContent } from "@/lib/refresh-public-content";
 import { mediaUrl } from "@/lib/media-url";
-import { isOwnedMediaPath, scopedMediaPath } from "@/lib/site-instance";
+import { scopedMediaPath } from "@/lib/site-instance";
+import { cleanupReplacedMedia } from "@/lib/cleanup-replaced-media.mjs";
 
 type City = {
   id?: string;
@@ -26,45 +27,59 @@ type Region = { id: string; name: string; slug: string; english_name: string | n
 
 export default function RegionEditor({ region, initialCities }: { region: Region; initialCities: City[] }) {
   const router = useRouter();
+  const [savedImagePath, setSavedImagePath] = useState(region.image_path);
   const [cities, setCities] = useState(initialCities);
   const [removedCityIds, setRemovedCityIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setSaving(true); setMessage("");
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true); setMessage("");
     try {
-    const form = new FormData(event.currentTarget); const supabase = createClient();
+    const editor = event.currentTarget;
+    const form = new FormData(editor); const supabase = createClient();
     const imageFile = form.get("region_image") as File;
     const removeImage = form.get("remove_region_image") === "on";
-    let imagePath = removeImage ? null : region.image_path;
+    let imagePath = removeImage ? null : savedImagePath;
     let uploadedImagePath: string | null = null;
     if (imageFile?.size) {
       const prepared = await prepareImageForUpload(imageFile, { maxEdge: 1600, quality: 0.8 });
       uploadedImagePath = scopedMediaPath(`regions/${region.id}/${crypto.randomUUID()}.${prepared.extension}`);
-      const { error: uploadError } = await supabase.storage.from("site-media").upload(uploadedImagePath, prepared.file, {
+      const { data, error: uploadError } = await supabase.storage.from("site-media").upload(uploadedImagePath, prepared.file, {
         upsert: false,
         contentType: prepared.file.type,
         cacheControl: LONG_IMAGE_CACHE_SECONDS,
       });
       if (uploadError) { setMessage(`專區封面上傳失敗：${uploadError.message}`); setSaving(false); return; }
+      if (data?.path !== uploadedImagePath) throw new Error("無法確認專區封面上傳結果。");
       imagePath = uploadedImagePath;
     }
-    const { error } = await supabase.from("regions").update({
+    const update = supabase.from("regions").update({
       name: String(form.get("name") ?? "").trim(), slug: String(form.get("slug") ?? "").trim(),
       english_name: String(form.get("english_name") ?? "").trim(), summary: String(form.get("summary") ?? "").trim(),
       image_path: imagePath, sort_order: Number(form.get("sort_order") ?? 0), published: form.get("published") === "on",
     }).eq("id", region.id);
-    if (error) {
-      if (uploadedImagePath) await supabase.storage.from("site-media").remove([uploadedImagePath]);
-      setMessage(`儲存失敗：${error.message}`); setSaving(false); return;
+    const { data: saved, error } = await (savedImagePath === null
+      ? update.is("image_path", null)
+      : update.eq("image_path", savedImagePath)).select("id,image_path").maybeSingle();
+    if (error) throw error;
+    if (saved?.id !== region.id || saved.image_path !== imagePath) {
+      throw new Error("專區封面已變更或寫入未確認，請重新整理後再編輯。");
     }
-    if (region.image_path && region.image_path !== imagePath && isOwnedMediaPath(region.image_path)) {
-      await supabase.storage.from("site-media").remove([region.image_path]);
-    }
+    // The cover is already committed even if a later city update fails.
+    setSavedImagePath(imagePath);
+    const fileInput = editor.querySelector<HTMLInputElement>('input[name="region_image"]');
+    const removeInput = editor.querySelector<HTMLInputElement>('input[name="remove_region_image"]');
+    if (fileInput) fileInput.value = "";
+    if (removeInput) removeInput.checked = false;
     if (removedCityIds.length) {
-      const { error: deleteError } = await supabase.from("cities").delete().in("id", removedCityIds);
+      const { data: deleted, error: deleteError } = await supabase.from("cities").delete()
+        .eq("region_id", region.id).in("id", removedCityIds).select("id");
       if (deleteError) { setMessage(`刪除城市失敗：${deleteError.message}`); setSaving(false); return; }
+      if (deleted?.length !== removedCityIds.length) throw new Error("城市刪除結果未確認，請重新整理後再檢查。");
+      setRemovedCityIds([]);
     }
     for (const [index, city] of cities.entries()) {
       const payload = {
@@ -80,10 +95,22 @@ export default function RegionEditor({ region, initialCities }: { region: Region
         sort_order: city.sort_order || index,
         published: city.published,
       };
-      const result = city.id ? await supabase.from("cities").update(payload).eq("id", city.id) : await supabase.from("cities").insert(payload);
+      const write = city.id ? supabase.from("cities").update(payload).eq("region_id", region.id).eq("id", city.id) : supabase.from("cities").insert(payload);
+      const result = await write.select("id").single();
       if (result.error) { setMessage(`城市儲存失敗：${result.error.message}`); setSaving(false); return; }
+      const savedId = result.data?.id;
+      if (!savedId || (city.id && savedId !== city.id)) throw new Error("城市儲存結果未確認，請重新整理後再檢查。");
+      if (!city.id) setCities(previous => previous.map(item => item === city ? { ...item, id: savedId } : item));
     }
-    await refreshPublicContent(["regions", "profiles"]).catch(() => undefined);
+    try {
+      await refreshPublicContent(["regions", "profiles"]);
+    } catch {
+      setMessage("已儲存，但網站快取更新失敗，舊圖片已保留。");
+      return;
+    }
+    if (savedImagePath && savedImagePath !== imagePath) {
+      await cleanupReplacedMedia(supabase, [savedImagePath], uploadedImagePath ? [uploadedImagePath] : []);
+    }
     setMessage("已儲存。隱藏的項目不會顯示在前台選單。"); router.refresh();
     } catch (error) {
       setMessage(`儲存失敗：${error instanceof Error ? error.message : "請稍後再試"}`);
@@ -100,8 +127,8 @@ export default function RegionEditor({ region, initialCities }: { region: Region
     <fieldset className="admin-media-fieldset">
       <legend>專區封面圖片</legend>
       <p className="admin-media-help">此圖片只用於目前專區首頁，不會更動首頁主圖。上傳後會自動壓縮成適合網站的尺寸。</p>
-      {region.image_path && !region.image_path.startsWith("/placeholders/")
-        ? <div className="admin-region-cover-preview"><Image src={mediaUrl(region.image_path)} alt={`${region.name}目前專區封面`} width={640} height={400} unoptimized /><div><p className="admin-current-file">目前圖片：{region.image_path}</p><label className="admin-inline-check"><input type="checkbox" name="remove_region_image" /> 移除並改用首頁主圖</label></div></div>
+      {savedImagePath && !savedImagePath.startsWith("/placeholders/")
+        ? <div className="admin-region-cover-preview"><Image src={mediaUrl(savedImagePath)} alt={`${region.name}目前專區封面`} width={640} height={400} unoptimized /><div><p className="admin-current-file">目前圖片：{savedImagePath}</p><label className="admin-inline-check"><input type="checkbox" name="remove_region_image" /> 移除並改用首頁主圖</label></div></div>
         : <p className="admin-content-help">目前使用首頁主圖作為預設封面。</p>}
       <label>上傳新的專區封面<input name="region_image" type="file" accept="image/jpeg,image/png,image/webp" /></label>
     </fieldset>

@@ -1,18 +1,25 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { LONG_IMAGE_CACHE_SECONDS, prepareImageForUpload } from "@/lib/image-upload";
 import { refreshPublicContent } from "@/lib/refresh-public-content";
-import { isOwnedMediaPath, scopedMediaPath } from "@/lib/site-instance";
+import { scopedMediaPath } from "@/lib/site-instance";
+import { cleanupReplacedMedia } from "@/lib/cleanup-replaced-media.mjs";
 import { imagePositionOptions } from "@/lib/image-position";
 
 type Content = Awaited<ReturnType<typeof import("@/lib/cms").getContentSettings>>;
 type Legal = Content["privacy"];
 
+function sameServiceImages(value: unknown, services: Content["services"]) {
+  return Array.isArray(value) && value.length === services.length &&
+    services.every((service, index) => value[index]?.slug === service.slug && value[index]?.image === service.image);
+}
+
 export default function ContentSettingsForm({ initial }: { initial: Content }) {
   const [faqs, setFaqs] = useState(initial.faqs);
   const [services, setServices] = useState(initial.services);
+  const savedServices = useRef(initial.services);
   const [serviceImageFiles, setServiceImageFiles] = useState<Array<File | null>>(() => initial.services.map(() => null));
   const [privacy, setPrivacy] = useState(initial.privacy);
   const [terms, setTerms] = useState(initial.terms);
@@ -27,6 +34,7 @@ export default function ContentSettingsForm({ initial }: { initial: Content }) {
   ];
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving) return;
     try {
     const formElement = event.currentTarget;
     const normalizedSlugs = services.map((service) => service.slug.trim().toLowerCase());
@@ -40,52 +48,59 @@ export default function ContentSettingsForm({ initial }: { initial: Content }) {
     setSaving(true); setMessage(""); const supabase = createClient();
     const nextServices = services.map((service) => ({ ...service }));
     const uploadedPaths: string[] = [];
-    const replacedPaths: string[] = [];
     try {
       for (const [index, file] of serviceImageFiles.entries()) {
         if (!file || !nextServices[index]) continue;
         const prepared = await prepareImageForUpload(file, { maxEdge: 1400, quality: 0.78 });
         const path = scopedMediaPath(`services/${crypto.randomUUID()}.${prepared.extension}`);
-        const { error: uploadError } = await supabase.storage.from("site-media").upload(path, prepared.file, {
+        const { data, error: uploadError } = await supabase.storage.from("site-media").upload(path, prepared.file, {
           upsert: false,
           contentType: prepared.file.type,
           cacheControl: LONG_IMAGE_CACHE_SECONDS,
         });
         if (uploadError) throw uploadError;
+        if (data?.path !== path) throw new Error("無法確認服務圖片上傳結果。");
         uploadedPaths.push(path);
-        if (storedMediaPath(nextServices[index].image)) replacedPaths.push(nextServices[index].image);
         nextServices[index].image = path;
       }
     } catch (uploadError) {
-      if (uploadedPaths.length) await supabase.storage.from("site-media").remove(uploadedPaths);
       setSaving(false);
       setMessage(`服務圖片上傳失敗：${uploadError instanceof Error ? uploadError.message : "請稍後再試"}`);
       return;
     }
-    const { error } = await supabase.from("site_settings").upsert([{ key: "faqs", value: faqs }, { key: "services", value: nextServices }, { key: "privacy", value: privacy }, { key: "terms", value: terms }, { key: "labels", value: labels }], { onConflict: "key" });
-    if (error) {
-      if (uploadedPaths.length) await supabase.storage.from("site-media").remove(uploadedPaths);
-      setSaving(false); setMessage(`儲存失敗：${error.message}`); return;
+    const previous = savedServices.current;
+    const { data: current, error: readError } = await supabase.from("site_settings")
+      .select("value").eq("key", "services").maybeSingle();
+    if (readError) throw readError;
+    if (current ? !sameServiceImages(current.value, previous) : previous.some(service => !service.image?.startsWith("/placeholders/"))) {
+      throw new Error("服務清單或圖片已變更，請重新整理後再編輯。");
     }
-    const unusedReplacedPaths = [...new Set(replacedPaths)].filter((path) => !nextServices.some((service) => service.image === path));
-    if (unusedReplacedPaths.length) await supabase.storage.from("site-media").remove(unusedReplacedPaths);
+    const rows = [{ key: "faqs", value: faqs }, { key: "services", value: nextServices }, { key: "privacy", value: privacy }, { key: "terms", value: terms }, { key: "labels", value: labels }];
+    const { data: saved, error } = await supabase.from("site_settings").upsert(rows, { onConflict: "key" }).select("key,value");
+    if (error) throw error;
+    if (!saved || saved.length !== rows.length || rows.some(row => !saved.some(item => item.key === row.key)) ||
+      !sameServiceImages(saved.find(row => row.key === "services")?.value, nextServices)) {
+      throw new Error("無法確認服務內容是否完整儲存，請重新整理後再檢查。");
+    }
+    // Diff the last persisted list, not array indices: a whole service can disappear.
+    const used = new Set(nextServices.map(service => service.image));
+    const removed = [...new Set(previous.map(service => service.image))].filter(path => path && !used.has(path));
+    savedServices.current = nextServices;
     setServices(nextServices);
     setServiceImageFiles(nextServices.map(() => null));
     formElement.reset();
     try {
       await refreshPublicContent(["site-settings"]);
+      if (removed.length) await cleanupReplacedMedia(supabase, removed, uploadedPaths);
       setMessage("已儲存，前台重新整理後會立即顯示變更。");
     } catch (refreshError) {
-      setMessage(refreshError instanceof Error ? refreshError.message : "已儲存，但網站快取更新失敗。");
+      setMessage(refreshError instanceof Error ? `已儲存，但${refreshError.message}` : "已儲存，但網站快取更新失敗。");
     }
     } catch (error) {
       setMessage(`儲存失敗：${error instanceof Error ? error.message : "請稍後再試"}`);
     } finally {
       setSaving(false);
     }
-  }
-  function storedMediaPath(path: string | null | undefined): path is string {
-    return isOwnedMediaPath(path);
   }
   function updateServiceImage(index: number, file: File | null) {
     setServiceImageFiles((files) => files.map((current, fileIndex) => fileIndex === index ? file : current));
