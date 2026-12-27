@@ -6,6 +6,7 @@ import { dispatchProfileSync, safeDispatchFailure } from "../lib/profile-sync-di
 import { withPublicReadScope } from "../lib/public-read-scope.mjs";
 import { sitemapUnavailableResponse } from "../lib/live-sitemap.mjs";
 import { prebuiltSitemapResponse } from "../lib/prebuilt-sitemap.mjs";
+import { sitemapObservation } from "../lib/sitemap-observation.mjs";
 
 async function sitemapEdgeCache() {
   try { return await caches.open("sexytw-sitemap-files-v1"); }
@@ -53,9 +54,13 @@ const worker = {
         : { response: await handler.fetch(request, env, ctx), serverTiming: "" };
     } catch (error) {
       if (requestUrl.pathname !== "/sitemap.xml") throw error;
-      return sitemapUnavailableResponse(request.method);
+      rendered = { response: sitemapUnavailableResponse(request.method), serverTiming: "" };
     }
     const response = rendered.response;
+    if (requestUrl.pathname === "/sitemap.xml") {
+      const observation = sitemapObservation(request, response);
+      if (observation) console.log(JSON.stringify(observation));
+    }
     if (requestUrl.pathname === "/sitemap.xml" && response.status >= 500) {
       await response.body?.cancel().catch(() => {});
       return sitemapUnavailableResponse(request.method);

@@ -7,7 +7,7 @@ import MobileMenu from "@/components/MobileMenu";
 import RegionNav from "@/components/RegionNav";
 import DetailHeaderActions from "@/components/DetailHeaderActions";
 import { getContentSettings, getSiteSettings, serviceMediaUrl } from "@/lib/cms";
-import { completeOpenGraph } from "@/lib/seo-metadata";
+import { socialMetadata } from "@/lib/seo-metadata";
 import JsonLd from "@/components/JsonLd";
 import { absoluteUrl, breadcrumbStructuredData, imageStructuredData } from "@/lib/structured-data";
 
@@ -52,7 +52,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     title: seo.title,
     description: seo.description,
     alternates: { canonical: `/services/${service.slug}` },
-    openGraph: completeOpenGraph({
+    ...await socialMetadata({
       url: `/services/${service.slug}`,
       title: seo.title,
       description: seo.description,

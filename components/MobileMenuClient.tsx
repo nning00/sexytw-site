@@ -3,12 +3,28 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
+import { menuArticles, menuSearchText } from "@/lib/menu-articles.mjs";
 
 type Region = { slug: string; name: string; cities: Array<{ slug: string; name: string }> };
 type Article = { slug: string; title: string };
 
 export default function MobileMenuClient({ regions, articles, labels }: { regions: Region[]; articles: Article[]; labels: { menu: string; regions: string; articles: string; search: string } }) {
-  const [open, setOpen] = useState(false); const [tab, setTab] = useState<"regions" | "articles">("regions"); const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<"regions" | "articles">("regions");
+  const [queries, setQueries] = useState({ regions: "", articles: "" });
+  const query = queries[tab];
+  function setQuery(value: string) {
+    setQueries(previous => ({ ...previous, [tab]: value }));
+  }
+  function openMenu() {
+    setTab("regions");
+    setQueries({ regions: "", articles: "" });
+    setOpen(true);
+  }
+  function selectTab(next: typeof tab) {
+    if (next === tab) return;
+    setTab(next);
+  }
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -54,16 +70,17 @@ export default function MobileMenuClient({ regions, articles, labels }: { region
       if (trigger?.isConnected && trigger.getClientRects().length) trigger.focus();
     };
   }, [open]);
-  const filteredRegions = useMemo(() => regions.map((region) => ({ ...region, cities: region.cities.filter((city) => `${region.name}${city.name}`.toLowerCase().includes(query.trim().toLowerCase())) })).filter((region) => region.cities.length > 0), [regions, query]);
-  const filteredArticles = articles.filter((article) => article.title.toLowerCase().includes(query.trim().toLowerCase()));
+  const term = menuSearchText(query);
+  const filteredRegions = useMemo(() => regions.map((region) => ({ ...region, cities: region.cities.filter((city) => menuSearchText(`${region.name}${city.name}`).includes(term)) })).filter((region) => region.cities.length > 0), [regions, term]);
+  const filteredArticles = tab === "articles" ? menuArticles(articles, query) : [];
   const drawer = open && typeof document !== "undefined" ? createPortal(<div className="mobile-drawer-layer"><button className="mobile-drawer-backdrop" type="button" tabIndex={-1} onClick={() => setOpen(false)} aria-label="關閉選單背景" /><aside ref={dialogRef} id={drawerId} className="mobile-drawer" tabIndex={-1} aria-label="手機導覽選單" role="dialog" aria-modal="true">
       <div className="drawer-search"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={labels.search} aria-label={labels.search} /><span aria-hidden="true">⌕</span><button ref={closeRef} className="drawer-close" type="button" onClick={() => setOpen(false)} aria-label="關閉選單">×</button></div>
-      <div className="drawer-tabs"><button className={tab === "regions" ? "active" : ""} aria-pressed={tab === "regions"} type="button" onClick={() => setTab("regions")}>{labels.regions}</button><button className={tab === "articles" ? "active" : ""} aria-pressed={tab === "articles"} type="button" onClick={() => setTab("articles")}>{labels.articles}</button></div>
-      <div className="drawer-list">{tab === "regions" ? filteredRegions.map((region) => <section className="drawer-region-group" key={region.slug}>
+      <div className="drawer-tabs"><button className={tab === "regions" ? "active" : ""} aria-pressed={tab === "regions"} type="button" onClick={() => selectTab("regions")}>{labels.regions}</button><button className={tab === "articles" ? "active" : ""} aria-pressed={tab === "articles"} type="button" onClick={() => selectTab("articles")}>{labels.articles}</button></div>
+      <div className="drawer-list" key={tab}>{tab === "regions" ? filteredRegions.map((region) => <section className="drawer-region-group" key={region.slug}>
         <h2 style={{ padding: 0 }}><Link prefetch={false} href={`/regions/${region.slug}`} onClick={() => setOpen(false)}>{region.name}總覽<span aria-hidden="true">↗</span></Link></h2>
         {region.cities.map((city) => <Link prefetch={false} href={`/regions/${region.slug}/${city.slug}`} onClick={() => setOpen(false)} key={`${region.slug}-${city.slug}`}><span>⌖</span>{city.name}</Link>)}
       </section>) : <><Link prefetch={false} href="/articles" onClick={() => setOpen(false)}><span>✦</span><strong>瀏覽全部文章</strong></Link>{filteredArticles.map((article) => <Link prefetch={false} href={`/articles/${article.slug}`} onClick={() => setOpen(false)} key={article.slug}><span>✦</span>{article.title}</Link>)}</>}
       {((tab === "regions" && filteredRegions.length === 0) || (tab === "articles" && filteredArticles.length === 0)) && <p>找不到符合的內容</p>}</div>
     </aside></div>, document.body) : null;
-  return <><button ref={triggerRef} className="mobile-menu-button" type="button" onClick={() => setOpen(true)} aria-expanded={open} aria-controls={drawerId} aria-label={`開啟${labels.menu}`}><span>☰</span><strong>{labels.menu}</strong></button>{drawer}</>;
+  return <><button ref={triggerRef} className="mobile-menu-button" type="button" onClick={openMenu} aria-expanded={open} aria-controls={drawerId} aria-label={`開啟${labels.menu}`}><span>☰</span><strong>{labels.menu}</strong></button>{drawer}</>;
 }

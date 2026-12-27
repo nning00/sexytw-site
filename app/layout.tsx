@@ -5,7 +5,7 @@ import PageUtilities from "@/components/PageUtilities";
 import GoogleAnalytics from "@/components/GoogleAnalytics";
 import JsonLd from "@/components/JsonLd";
 import { getSiteSettings, mediaUrl } from "@/lib/cms";
-import { completeOpenGraph } from "@/lib/seo-metadata";
+import { socialMetadata } from "@/lib/seo-metadata";
 import { absoluteUrl, siteUrl } from "@/lib/structured-data";
 import "./globals.css";
 import "./site-theme.css";
@@ -34,20 +34,13 @@ export async function generateMetadata(): Promise<Metadata> {
   creator: settings.brand.name,
   applicationName: settings.brand.name,
   formatDetection: { telephone: false },
-  openGraph: completeOpenGraph({
+  ...await socialMetadata({
     url: "/",
-    siteName: settings.brand.name,
     title: settings.seo.default_title,
     description,
     image: mediaUrl(settings.homepage.hero_image),
     imageAlt: `${settings.brand.name}形象照`,
   }),
-  twitter: {
-    card: "summary_large_image",
-    title: settings.seo.default_title,
-    description,
-    images: [mediaUrl(settings.homepage.hero_image)],
-  },
   };
 }
 
