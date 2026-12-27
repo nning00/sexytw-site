@@ -37,8 +37,96 @@ function fixture({ origin = base, check = () => ({ data: true }), remove } = {})
       };
     },
   };
-  return { buckets, checks, deletions, run: (before, after) => cleanupReplacedMedia(client, before, after) };
+  return { buckets, checks, deletions, run: (before, after, scope) => cleanupReplacedMedia(client, before, after, scope) };
 }
+
+const profileId = id(11);
+const syncedKey = (profile = profileId, hex = 'abcdef0123456789abcdef01') =>
+  'sexytw/profiles/synced/' + profile + '/' + hex + '.webp';
+const synced = syncedKey();
+const scope = { profileId, sourcePaths: [synced] };
+const replacement = 'sexytw/profiles/' + profileId + '/' + id(12) + '.webp';
+
+test('an exact, source-backed synced photo uses its own owner-bound RPC once', async () => {
+  const f = fixture();
+  await f.run([synced, synced], [replacement, base + replacement], scope);
+  assert.deepEqual(f.buckets, ['site-media']);
+  assert.deepEqual(f.checks, [{
+    name: 'sexytw_release_synced_photo', bounded: true,
+    args: { old_path: synced, new_paths: [replacement], owner_profile: profileId },
+  }]);
+  assert.deepEqual(f.deletions, [[synced]]);
+});
+
+test('a guessed synced filename, absent source proof or different owner cannot even reach the release RPC', async () => {
+  const guessed = syncedKey(profileId, '0'.repeat(24));
+  const other = syncedKey(id(13));
+  const f = fixture();
+  for (const proof of [undefined, null, {}, { profileId }, { sourcePaths: [synced] },
+    { profileId, sourcePaths: synced }, { profileId, sourcePaths: [] },
+    { profileId, sourcePaths: [guessed, other, synced + '.bak'] },
+    { profileId: id(13), sourcePaths: [synced, other] }]) {
+    await f.run([synced], [replacement], proof);
+  }
+  await f.run([guessed, other], [], { profileId, sourcePaths: [synced, other] });
+  assert.deepEqual(f.checks, []);
+  assert.deepEqual(f.deletions, []);
+});
+
+test('even an allowlist entry cannot authorize malformed synced paths or a foreign project', async () => {
+  const invalid = [syncedKey(profileId, 'a'.repeat(23)), syncedKey(profileId, 'a'.repeat(25)),
+    syncedKey(profileId, 'A'.repeat(24)), syncedKey(profileId, 'g'.repeat(24)), syncedKey(profileId, id(7)),
+    synced.replace('.webp', '.jpg'), synced.replace('.webp', '.WEBP'), synced + '?x=1', synced + '#v2',
+    synced.replace('/synced/', '/synced/../synced/'), synced.replace('/synced/', '/synced%2F'),
+    synced.replace('sexytw/', 'foreign/'), '/' + synced, base.replace('lsxrpubpbnshlqnnddgu', 'foreign') + synced];
+  const f = fixture();
+  await f.run(invalid, [], { profileId, sourcePaths: invalid });
+  const malformedOwner = syncedKey('not-a-uuid');
+  await f.run([malformedOwner], [], { profileId: 'not-a-uuid', sourcePaths: [malformedOwner] });
+  const foreign = fixture({ origin: base.replace('lsxrpubpbnshlqnnddgu', 'foreign') });
+  await foreign.run([synced], [replacement], scope);
+  for (const client of [f, foreign]) {
+    assert.deepEqual(client.checks, []);
+    assert.deepEqual(client.deletions, []);
+  }
+});
+
+test('mixed removal preserves shared and unproven synced objects without changing the ordinary RPC', async () => {
+  const shared = syncedKey(profileId, 'f'.repeat(24));
+  const guessed = syncedKey(profileId, '1'.repeat(24));
+  const f = fixture({ check: ({ old_path }) => ({ data: old_path !== shared }) });
+  await f.run([old, shared, guessed, synced], [], { profileId, sourcePaths: [shared, synced] });
+  assert.deepEqual(f.checks, [
+    { name: 'sexytw_media_removable', args: { old_path: old, new_paths: [] }, bounded: true },
+    ...[shared, synced].map(old_path => ({
+      name: 'sexytw_release_synced_photo', args: { old_path, new_paths: [], owner_profile: profileId }, bounded: true,
+    })),
+  ]);
+  assert.deepEqual(f.deletions, [[old, synced]]);
+});
+
+test('synced source proof cannot authorize a replacement; missing or unlinked new photos retain the old file', async () => {
+  const f = fixture({ check: ({ new_paths }) => ({ data: new_paths.every(key => key === replacement) }) });
+  const another = syncedKey(profileId, '2'.repeat(24));
+  for (const bad of [synced, another, null, '../image.webp', replacement + '?bad']) {
+    await f.run([synced, old], [replacement, bad], { profileId, sourcePaths: [synced, another] });
+  }
+  assert.deepEqual(f.checks, []);
+  await f.run([synced], [replacement, settings(99)], scope);
+  assert.deepEqual(f.checks.map(c => c.args.new_paths), [[replacement, settings(99)]]);
+  assert.deepEqual(f.deletions, []);
+});
+
+test('an uncertain synced release RPC prevents removal of the whole batch, with no ordinary fallback', async t => {
+  t.mock.method(console, 'warn', () => {});
+  for (const fail of [() => ({ data: true, error: { code: 'denied' } }), () => ({ data: null }),
+    () => ({ data: 'true' }), () => { throw new Error('network error'); }]) {
+    const f = fixture({ check: ({ old_path }) => old_path === synced ? fail() : { data: true } });
+    await assert.doesNotReject(f.run([old, synced, legacy], [replacement], scope));
+    assert.deepEqual(f.checks.map(c => c.name), ['sexytw_media_removable', 'sexytw_release_synced_photo']);
+    assert.deepEqual(f.deletions, []);
+  }
+});
 
 test('only detached, approved objects are removed; aliases and replacement paths are deduplicated', async () => {
   const f = fixture({ check: ({ old_path }) => ({ data: old_path !== legacy }) });
