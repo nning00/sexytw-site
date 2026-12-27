@@ -15,11 +15,13 @@ type ExistingImage = { id: string; storage_path: string; alt_text: string | null
 const isVideoPath = (path: string) => /\.(mp4|webm)$/i.test(path);
 const mediaConflict = "形象或相簿已變更，請重新整理後再操作。";
 type Client = ReturnType<typeof createClient>;
+type SyncedScope = { profileId: string; sourcePaths: string[] };
+const syncedPhoto = /^sexytw\/profiles\/synced\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\/[a-f0-9]{24}\.webp$/;
 
 async function currentMedia(supabase: Client, profile: ProfileData | undefined, expected: ExistingImage[]) {
-  if (!profile?.id) return { card: null, updatedAt: "", images: [] };
+  if (!profile?.id) return { card: null, updatedAt: "", images: [], scope: undefined };
   const { data, error } = await supabase.from("profiles")
-    .select("card_image_path,updated_at,profile_images(id,storage_path)")
+    .select("card_image_path,updated_at,source_provider,profile_images(id,storage_path),profile_source_images(storage_path)")
     .eq("id", profile.id).single();
   if (error || !data?.updated_at || (profile.updated_at && data.updated_at !== profile.updated_at) ||
       data.card_image_path !== profile.card_image_path || !Array.isArray(data.profile_images)) throw new Error(mediaConflict);
@@ -28,14 +30,24 @@ async function currentMedia(supabase: Client, profile: ProfileData | undefined, 
       !images.every(row => expected.some(item => item.id === row.id && item.storage_path === row.storage_path))) {
     throw new Error(mediaConflict);
   }
-  return { card: data.card_image_path as string | null, updatedAt: data.updated_at as string, images };
+  let scope: SyncedScope | undefined;
+  if (data.source_provider === "edc-public-catalog" && Array.isArray(data.profile_source_images)) {
+    const profileId = profile.id;
+    const sourcePaths: string[] = [];
+    for (const row of data.profile_source_images) {
+      const path = row?.storage_path;
+      if (typeof path === "string" && syncedPhoto.exec(path)?.[1] === profileId) sourcePaths.push(path);
+    }
+    scope = { profileId, sourcePaths };
+  }
+  return { card: data.card_image_path as string | null, updatedAt: data.updated_at as string, images, scope };
 }
 
-async function refreshAndCleanup(supabase: Client, oldPaths: (string | null)[], newPaths: string[]) {
+async function refreshAndCleanup(supabase: Client, oldPaths: (string | null)[], newPaths: string[], scope?: SyncedScope) {
   try {
     await refreshPublicContent(["profiles", "regions"]);
     const photos = oldPaths.filter((path): path is string => !!path && !isVideoPath(path));
-    if (photos.length) await cleanupReplacedMedia(supabase, photos, newPaths);
+    if (photos.length) await cleanupReplacedMedia(supabase, photos, newPaths, scope);
   } catch {
     // A cache failure is not a failed save. Keep all files if in doubt.
   }
@@ -58,7 +70,8 @@ export default function ProfileForm({ initial, cities = [], initialCityIds = [],
       const { data, error } = await supabase.from("profiles").delete()
         .eq("id", initial.id).eq("updated_at", current.updatedAt).select("id,card_image_path").single();
       if (error || data?.id !== initial.id || data.card_image_path !== current.card) throw new Error(mediaConflict);
-      await refreshAndCleanup(supabase, [current.card, ...current.images.map(image => image.storage_path)], []);
+      const oldPaths = [current.card, ...current.images.map(image => image.storage_path), ...(current.scope?.sourcePaths ?? [])];
+      await refreshAndCleanup(supabase, oldPaths, [], current.scope);
       router.push(`/admin/profiles${returnCityId ? `?city=${returnCityId}` : ""}`); router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "刪除形象失敗，請重新整理後確認。");
@@ -182,7 +195,7 @@ export default function ProfileForm({ initial, cities = [], initialCityIds = [],
       if (remove) oldPaths.push(data.storage_path);
     }
     const destinationCityId = returnCityId || cityIds[0] || "";
-    await refreshAndCleanup(supabase, oldPaths, newPaths);
+    await refreshAndCleanup(supabase, oldPaths, newPaths, current.scope);
     router.push(initial?.adult_review_status === "pending" ? "/admin/profiles/adult-review" : `/admin/profiles${destinationCityId ? `?city=${destinationCityId}` : ""}`); router.refresh();
     } catch (error) {
       setMessage(`儲存失敗：${error instanceof Error ? error.message : "請稍後再試"}`);
