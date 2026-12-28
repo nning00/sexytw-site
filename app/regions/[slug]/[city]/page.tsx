@@ -11,7 +11,8 @@ import { CITY_PAGE_SIZE, parseCityPage, cityPagePath } from "@/lib/city-paginati
 import { publicReadOnce } from "@/lib/public-read-scope.mjs";
 import { publicRead } from "@/lib/public-read.mjs";
 import { createPublicClient } from "@/lib/supabase/public";
-import { completeOpenGraph } from "@/lib/seo-metadata";
+import { withCityEditorial, cityEditorialSource } from "@/lib/city-editorial.mjs";
+import { socialMetadata } from "@/lib/seo-metadata";
 import JsonLd from "@/components/JsonLd";
 import { absoluteUrl, breadcrumbStructuredData, imageStructuredData } from "@/lib/structured-data";
 import CityProfileGrid, { type CityProfileCard } from "@/components/CityProfileGrid";
@@ -41,12 +42,12 @@ const getLocationCached = unstable_cache(async (regionSlug: string, citySlug: st
   const dbRegion = result.data;
   if (dbRegion) {
     const dbCity = (dbRegion.cities ?? []).find((item) => item.slug === citySlug && item.published) ?? null;
-    return { region: { slug: dbRegion.slug, name: dbRegion.name, english: dbRegion.english_name ?? "TAIWAN", summary: dbRegion.summary ?? "", image: dbRegion.image_path ?? "/placeholders/hero.svg" }, city: dbCity };
+    return { region: { slug: dbRegion.slug, name: dbRegion.name, english: dbRegion.english_name ?? "TAIWAN", summary: dbRegion.summary ?? "", image: dbRegion.image_path ?? "/placeholders/hero.svg" }, city: dbCity && withCityEditorial(dbCity) };
   }
   // The database is the source of truth for public visibility. Falling back to
   // seed data here would make a hidden region accessible through its old URL.
   return { region: undefined, city: undefined };
-}, ["public-location-v2-city-id"], { revalidate: 300, tags: ["regions"] });
+}, ["public-location-v3-city-id"], { revalidate: 300, tags: ["regions"] });
 const getLocation = (region: string, city: string) => publicReadOnce("profiles:city-location:" + JSON.stringify([region, city]), () => getLocationCached(region, city)) as ReturnType<typeof getLocationCached>;
 
 export async function generateMetadata({ params, searchParams }: CityPageProps): Promise<Metadata> {
@@ -55,15 +56,15 @@ export async function generateMetadata({ params, searchParams }: CityPageProps):
   if (page === null) return {};
   const location = await getLocation(slug, citySlug);
   if (!location.region || !location.city) return {};
+  const title = (location.city.seo_title || `${location.city.name}成人形象介紹與預約諮詢`) + (page > 1 ? `｜第 ${page} 頁` : "");
+  const description = (page > 1 ? `${location.city.name}形象清單第 ${page} 頁。` : "") +
+    (location.city.seo_description || `${location.city.name}地區的成人形象展示與合法預約諮詢資訊。重視隱私、成年限定、清楚溝通與雙方同意。`);
+  const url = cityPagePath(slug, citySlug, page);
   return {
-    title: (location.city.seo_title || `${location.city.name}成人形象介紹與預約諮詢`) + (page > 1 ? `｜第 ${page} 頁` : ""),
-    description: location.city.seo_description || `${location.city.name}地區的成人形象展示與合法預約諮詢資訊。重視隱私、成年限定、清楚溝通與雙方同意。`,
-    alternates: { canonical: cityPagePath(slug, citySlug, page) },
-    openGraph: completeOpenGraph({
-      url: cityPagePath(slug, citySlug, page),
-      siteName: "寧兒外送茶",
-      title: location.city.seo_title || `${location.city.name}成人形象介紹與預約諮詢`,
-      description: location.city.seo_description || `${location.city.name}成人形象展示與合法預約諮詢。`,
+    title, description,
+    alternates: { canonical: url },
+    ...await socialMetadata({
+      url, title, description,
       image: location.region.image,
       imageAlt: `${location.city.name}地區形象照`,
     }),
@@ -79,6 +80,7 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
   const [profilePage, content, settings] = await Promise.all([getPublishedCityCardPage(city.id, page), getContentSettings(), getSiteSettings()]);
   if (page > 1 && (!profilePage.profiles.length || (page - 1) * CITY_PAGE_SIZE >= profilePage.total)) notFound();
   const profileTotal = profilePage.total;
+  const source = cityEditorialSource(city);
   const profileCards: CityProfileCard[] = profilePage.profiles.map((profile) => {
     const name = profile.display_name;
     const image = mediaUrl(profile.card_image_path);
@@ -141,7 +143,9 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
 
       <section className="city-seo section">
         <div><h2>{city.name}{content.labels.city_info_heading_suffix}</h2></div>
-        <div><p>{city.summary || `${city.name}地區提供成人形象介紹與合法預約諮詢資訊，所有互動皆以成年人、自願、尊重隱私為前提。`}</p><p>{withCity(content.labels.city_info_notice, city.name)}</p></div>
+        <div><p>{city.summary || `${city.name}地區提供成人形象介紹與合法預約諮詢資訊，所有互動皆以成年人、自願、尊重隱私為前提。`}</p>
+          {source && <p>交通資料：<a href={source.href} target="_blank" rel="noopener noreferrer">{source.label} ↗</a></p>}
+          <p>{withCity(content.labels.city_info_notice, city.name)}</p></div>
       </section>
 
       <section className="contact section">

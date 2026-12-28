@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
+import {sitemapObservation} from '../lib/sitemap-observation.mjs';
 import {readLiveSitemap,sitemapEntries,sitemapUnavailableResponse} from '../lib/live-sitemap.mjs';
 import {isProfileVisibilityPath,applyProfileNoStore} from '../lib/profile-visibility-cache.mjs';
 const site='https://sexytw.cc';
@@ -38,6 +39,7 @@ test('timeouts and upstream errors expose no sensitive error or stale fallback',
 function compileWorker(handler){
  const code=ts.transpileModule(readFileSync(new URL('../worker/index.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const imports={'vinext/server/fetch-handler':{default:handler},'vinext/shims/fetch-cache':{getOriginalFetch:()=>fetch},'../lib/article-canonical.mjs':{applyArticleCanonical(){}},'../lib/profile-sync-dispatch.mjs':{},'../lib/public-read-scope.mjs':{withPublicReadScope:async f=>({response:await f(),serverTiming:''})},'../lib/profile-visibility-cache.mjs':{isProfileVisibilityPath,applyProfileNoStore},'../lib/live-sitemap.mjs':{sitemapUnavailableResponse},'../lib/prebuilt-sitemap.mjs':{prebuiltSitemapResponse:request=>handler.fetch(request)}};
+ imports['../lib/sitemap-observation.mjs']={sitemapObservation};
  const exp={};new Function('exports','require','caches',code)(exp,key=>{assert(key in imports,key);return imports[key]},{open:async()=>({})});return exp.default;
 }
 test('actual Worker maps sitemap-only failures to no-store 503 and preserves successful XML/other routes',async()=>{

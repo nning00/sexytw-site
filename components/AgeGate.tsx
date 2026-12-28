@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { afterPaint } from "@/lib/after-paint.mjs";
 
 const storageKey = "site-age-confirmed";
 
@@ -49,14 +50,19 @@ export default function AgeGate() {
     };
     document.addEventListener("keydown", containKeyboard);
     document.addEventListener("focusin", containFocus);
-    titleRef.current?.focus({ preventScroll: true });
+    // Inert, scroll lock and focus containment apply immediately. Only defer
+    // the layout-sensitive initial focus, without stealing a user's choice.
+    const cancelFocus = afterPaint(window, () => {
+      if (!dialog.contains(document.activeElement)) titleRef.current?.focus({ preventScroll: true });
+    });
     return () => {
+      cancelFocus();
       document.removeEventListener("keydown", containKeyboard);
       document.removeEventListener("focusin", containFocus);
       document.body.style.overflow = bodyOverflow;
       document.documentElement.style.overflow = htmlOverflow;
       inertStates.forEach(([element, inert]) => { element.inert = inert; });
-      if (previousFocus?.isConnected && previousFocus.getClientRects().length) previousFocus.focus({ preventScroll: true });
+      if (previousFocus?.isConnected && previousFocus !== document.body) previousFocus.focus({ preventScroll: true });
     };
   }, [visible]);
 

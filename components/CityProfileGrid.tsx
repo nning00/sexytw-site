@@ -1,6 +1,6 @@
 import Link from "next/link";
 import OptimizedMediaImage from "@/components/OptimizedMediaImage";
-import { CITY_PAGE_SIZE, cityPageNumbers, cityPagePath, cityPageDirectory } from "@/lib/city-page-path.mjs";
+import { CITY_PAGE_SIZE, cityOriginHash, cityPageNumbers, cityPagePath, cityPageDirectory } from "@/lib/city-page-path.mjs";
 
 export type CityProfileCard = {
   id: string;
@@ -13,12 +13,13 @@ export type CityProfileCard = {
 export default function CityProfileGrid({ profiles, total, page, regionSlug, citySlug }: { profiles: CityProfileCard[]; total: number; page: number; regionSlug: string; citySlug: string }) {
   const pages = Math.max(1, Math.ceil(total / CITY_PAGE_SIZE));
   const numbers = cityPageNumbers(page, pages);
+  const origin = cityOriginHash(regionSlug, citySlug, page);
   const href = (number: number) => `${cityPagePath(regionSlug, citySlug, number)}#profiles`;
 
   return <div id="profiles" className="city-profile-directory">
     <p className="city-page-summary">共 {total} 位 · 第 {page} / {pages} 頁{total > 0 && ` · 顯示 ${(page - 1) * CITY_PAGE_SIZE + 1}–${Math.min(page * CITY_PAGE_SIZE, total)} 位`}</p>
     {profiles.length ? <div className="profile-grid">
-      {profiles.map((profile, index) => <Link className="profile-card" href={`/profiles/${profile.slug}#from-city=${encodeURIComponent(regionSlug)}/${encodeURIComponent(citySlug)}`} key={profile.id} prefetch={false}>
+      {profiles.map((profile, index) => <Link className="profile-card" href={`/profiles/${profile.slug}${origin}`} key={profile.id} prefetch={false}>
         <div className="profile-photo">
           <OptimizedMediaImage
             src={profile.image}

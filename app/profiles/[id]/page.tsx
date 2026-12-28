@@ -13,7 +13,8 @@ import { profileExamples } from "@/data/profiles";
 import { getContentSettings, getPublishedProfile, getRelatedProfiles, getSiteSettings, mediaUrl, profileCardPath } from "@/lib/cms";
 import { parseProfileDetails, profileDetailKeys } from "@/lib/profile-details";
 import { toEnglishProfileSlug } from "@/lib/profile-slugs";
-import { completeOpenGraph } from "@/lib/seo-metadata";
+import { socialMetadata } from "@/lib/seo-metadata";
+import { profileSummary } from "@/lib/profile-summary.mjs";
 import JsonLd from "@/components/JsonLd";
 import { absoluteUrl, breadcrumbStructuredData, imageStructuredData } from "@/lib/structured-data";
 
@@ -38,16 +39,15 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   const name = "display_name" in profile ? profile.display_name : profile.name;
   const image = "card_image_path" in profile ? mediaUrl(profileCardPath(profile)) : profile.image;
   const storedTitle = ("seo_title" in profile && profile.seo_title) || `${name}｜成人形象介紹`;
-  const storedDescription = ("seo_description" in profile && profile.seo_description) || "形象資訊、照片介紹與聯絡前須知。";
+  const storedDescription = ("seo_description" in profile && profileSummary(profile).description) || "形象資訊、照片介紹與聯絡前須知。";
   const description = storedDescription.includes(name) ? storedDescription : `${name}：${storedDescription}`;
   return {
     title: storedTitle.includes(settings.brand.name) ? { absolute: storedTitle } : storedTitle,
     description,
     alternates: { canonical: `/profiles/${"slug" in profile ? profile.slug : profile.id}` },
-    openGraph: completeOpenGraph({
+    ...await socialMetadata({
       url: `/profiles/${"slug" in profile ? profile.slug : profile.id}`,
-      siteName: settings.brand.name,
-      title: `${name}｜${settings.brand.name}`,
+      title: storedTitle,
       description,
       image,
       imageAlt: `${name}形象照片`,
@@ -85,6 +85,7 @@ export default async function ProfilePage({ params }: { params: Promise<{ id: st
   const profileSlug = "slug" in profile ? profile.slug : profile.id;
   const profileUrl = absoluteUrl(`/profiles/${profileSlug}`);
   const primaryImage = gallery[0];
+  const caption = "display_name" in profile ? profileSummary(profile).caption : "";
   const profileStructuredData = {
     "@context": "https://schema.org",
     "@graph": [
@@ -122,6 +123,7 @@ export default async function ProfilePage({ params }: { params: Promise<{ id: st
           <div className="breadcrumbs"><Link href="/">首頁</Link><span>/</span><strong>{name}</strong></div>
           <p className="eyebrow">PROFILE</p>
           <h1>{name}</h1>
+          {caption && <p className="profile-photo-count">{caption}</p>}
           <div className="profile-summary">
             {profileDetailKeys.map((key, index) => details[key] && <div className={index >= 6 ? "wide" : ""} key={key}><span>{detailLabels[key]}</span><strong>{details[key]}</strong></div>)}
           </div>

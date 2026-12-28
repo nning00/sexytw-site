@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useSyncExternalStore } from "react";
+import { cityReturnPath } from "@/lib/city-page-path.mjs";
 
 function subscribe(onChange: () => void) {
   window.addEventListener("hashchange", onChange);
@@ -13,9 +14,7 @@ function subscribe(onChange: () => void) {
 }
 
 function cityPath() {
-  // Fragments preserve the canonical profile URL and never create a redirect.
-  const match = /^#from-city=([a-z0-9-]{1,64})\/([a-z0-9-]{1,64})$/.exec(window.location.hash);
-  return match ? "/regions/" + match[1] + "/" + match[2] : null;
+  return cityReturnPath(window.location.hash);
 }
 
 export default function ProfileBackLink({ className }: { className?: string }) {

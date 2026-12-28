@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
+import { watchScrollThreshold } from "@/lib/after-paint.mjs";
 
 export default function ContactControlsClient({ lineUrl, brandName }: { lineUrl: string; brandName: string }) {
   const pathname = usePathname();
@@ -10,17 +11,20 @@ export default function ContactControlsClient({ lineUrl, brandName }: { lineUrl:
     if (pathname.startsWith("/admin")) return;
     const contact = document.querySelector("#contact");
     let contactVisible = false;
-    const update = () => setShowFloating(window.scrollY > 220 && !contactVisible);
+    let pastThreshold = false;
+    const update = () => setShowFloating(pastThreshold && !contactVisible);
     const observer = contact ? new IntersectionObserver(([entry]) => {
       contactVisible = entry.isIntersecting;
       update();
     }, { threshold: 0.12 }) : null;
     if (contact && observer) observer.observe(contact);
-    update();
-    window.addEventListener("scroll", update, { passive: true });
+    const stop = watchScrollThreshold(window, 220, past => {
+      pastThreshold = past;
+      update();
+    });
     return () => {
       observer?.disconnect();
-      window.removeEventListener("scroll", update);
+      stop();
     };
   }, [pathname]);
   if (pathname.startsWith("/admin")) return null;

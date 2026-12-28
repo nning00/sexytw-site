@@ -163,12 +163,15 @@ async function getPublicNavigationUncached() {
       .select("slug,name,sort_order,cities(slug,name,sort_order,published)")
       .eq("published", true)
       .order("sort_order"),
+    // Keep the menu search index as thin as possible. Display limits belong
+    // to the drawer, header and footer, not to the shared title query.
     supabase
       .from("articles")
       .select("slug,title")
       .eq("status", "published")
       .order("sort_order")
-      .limit(12),
+      .order("published_at", { ascending: false })
+      .order("id"),
   ]);
   return { regions: regions ?? [], articles: articles ?? [] };
 }
@@ -277,7 +280,7 @@ export const getRelatedProfiles = (...args: Parameters<typeof getRelatedProfiles
 export const getPublishedArticles = unstable_cache(getPublishedArticlesUncached, ["published-articles"], { ...cacheOptions, tags: ["articles"] });
 const cachedArticleCardIndex = unstable_cache(async (limit?: number) => queryArticleCardIndex(createPublicClient(), limit) as Promise<ArticleCard[]>, ["article-card-index-v1"], { ...cacheOptions, tags: ["articles", "article-categories"] });
 export const getArticleCardIndex = (limit?: number) => publicReadOnce("articles:cards:" + JSON.stringify(limit ?? null), () => cachedArticleCardIndex(limit)) as Promise<ArticleCard[]>;
-const cachedPublicNavigation = unstable_cache(getPublicNavigationUncached, ["public-navigation"], { ...cacheOptions, tags: ["regions", "articles"] });
+const cachedPublicNavigation = unstable_cache(getPublicNavigationUncached, ["public-navigation-v2"], { ...cacheOptions, tags: ["regions", "articles"] });
 export const getPublicNavigation = () => publicReadOnce("cms_navigation", cachedPublicNavigation) as ReturnType<typeof cachedPublicNavigation>;
 const cachedPublishedArticle = unstable_cache(getPublishedArticleUncached, ["published-article-v2"], { ...cacheOptions, tags: ["articles"] });
 export const getPublishedArticle = (slug: string) => publicReadOnce("articles:detail:" + slug, () => cachedPublishedArticle(slug)) as ReturnType<typeof cachedPublishedArticle>;

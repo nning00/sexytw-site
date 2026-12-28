@@ -10,7 +10,8 @@ import MobileMenu from "@/components/MobileMenu";
 import RegionNav from "@/components/RegionNav";
 import DetailHeaderActions from "@/components/DetailHeaderActions";
 import { getSiteSettings, mediaUrl } from "@/lib/cms";
-import { completeOpenGraph } from "@/lib/seo-metadata";
+import { withCityEditorial } from "@/lib/city-editorial.mjs";
+import { socialMetadata } from "@/lib/seo-metadata";
 import { createPublicClient } from "@/lib/supabase/public";
 import { publicRead } from "@/lib/public-read.mjs";
 import { publicReadOnce } from "@/lib/public-read-scope.mjs";
@@ -33,9 +34,10 @@ const cachedRegionOverview = unstable_cache(async (slug: string) => {
     ...result.data,
     cities: [...(result.data.cities ?? [])]
       .filter((city) => city.published)
+      .map((city) => withCityEditorial(city))
       .sort((a, b) => a.sort_order - b.sort_order),
   };
-}, ["public-region-overview-v2"], { revalidate: 300, tags: ["regions"] });
+}, ["public-region-overview-v3"], { revalidate: 300, tags: ["regions"] });
 const getRegionOverview = (slug: string) => publicReadOnce("profiles:region:" + slug,
   () => cachedRegionOverview(slug)) as ReturnType<typeof cachedRegionOverview>;
 
@@ -50,7 +52,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     title,
     description,
     alternates: { canonical: `/regions/${region.slug}` },
-    openGraph: completeOpenGraph({
+    ...await socialMetadata({
       url: `/regions/${region.slug}`,
       title,
       description,
