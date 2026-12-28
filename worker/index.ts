@@ -7,6 +7,34 @@ import { withPublicReadScope } from "../lib/public-read-scope.mjs";
 import { sitemapUnavailableResponse } from "../lib/live-sitemap.mjs";
 import { prebuiltSitemapResponse } from "../lib/prebuilt-sitemap.mjs";
 import { sitemapObservation } from "../lib/sitemap-observation.mjs";
+import coreXml from "./sitemap-core.xml?raw";
+
+// Bundle the reviewed XML verbatim. Keep this snapshot independent of live
+// visibility queries and re-check these URLs before changing the file.
+const coreUrlCount = coreXml.split("<loc>").length - 1;
+function coreSitemapResponse(request: Request) {
+  const allowed = request.method === "GET" || request.method === "HEAD";
+  const response = allowed
+    ? new Response(request.method === "HEAD" ? null : coreXml, {
+        headers: {
+          "Content-Type": "application/xml; charset=utf-8",
+          "Cache-Control": "public, max-age=0, must-revalidate",
+          "X-Sexytw-Sitemap-Urls": String(coreUrlCount),
+        },
+      })
+    : new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
+  const observation = sitemapObservation(request, response);
+  console.log(JSON.stringify({
+    message: "sexytw-sitemap-core-v1",
+    agent: observation?.agent ?? "other",
+    verifiedSearch: observation?.verifiedSearch ?? false,
+    method: allowed ? request.method : "other",
+    status: response.status,
+    xml: allowed,
+    urls: allowed ? coreUrlCount : 0,
+  }));
+  return response;
+}
 
 async function sitemapEdgeCache() {
   try { return await caches.open("sexytw-sitemap-files-v1"); }
@@ -47,7 +75,9 @@ const worker = {
     const visibilityPath = isProfileVisibilityPath(requestUrl.pathname);
     let rendered;
     try {
-      rendered = requestUrl.pathname === "/sitemap.xml"
+      rendered = requestUrl.pathname === "/sitemap-core.xml"
+        ? { response: coreSitemapResponse(request), serverTiming: "" }
+        : requestUrl.pathname === "/sitemap.xml"
         ? { response: await prebuiltSitemapResponse(request, env, { fetchImpl: getOriginalFetch(), cache: await sitemapEdgeCache(), waitUntil: (pending: Promise<unknown>) => ctx.waitUntil(pending) }), serverTiming: "" }
         : publicRender
         ? await withPublicReadScope(() => handler.fetch(request, env, ctx), request.method)

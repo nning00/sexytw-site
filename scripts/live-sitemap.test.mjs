@@ -40,8 +40,45 @@ function compileWorker(handler){
  const code=ts.transpileModule(readFileSync(new URL('../worker/index.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
  const imports={'vinext/server/fetch-handler':{default:handler},'vinext/shims/fetch-cache':{getOriginalFetch:()=>fetch},'../lib/article-canonical.mjs':{applyArticleCanonical(){}},'../lib/profile-sync-dispatch.mjs':{},'../lib/public-read-scope.mjs':{withPublicReadScope:async f=>({response:await f(),serverTiming:''})},'../lib/profile-visibility-cache.mjs':{isProfileVisibilityPath,applyProfileNoStore},'../lib/live-sitemap.mjs':{sitemapUnavailableResponse},'../lib/prebuilt-sitemap.mjs':{prebuiltSitemapResponse:request=>handler.fetch(request)}};
  imports['../lib/sitemap-observation.mjs']={sitemapObservation};
+ imports['./sitemap-core.xml?raw']={default:readFileSync(new URL('../worker/sitemap-core.xml',import.meta.url),'utf8')};
  const exp={};new Function('exports','require','caches',code)(exp,key=>{assert(key in imports,key);return imports[key]},{open:async()=>({})});return exp.default;
 }
+test('static core sitemap only serves reviewed, public sexytw paths without a database or page render', async t => {
+ const xml = readFileSync(new URL('../worker/sitemap-core.xml', import.meta.url), 'utf8');
+ const urls = [...xml.matchAll(/<url><loc>([^<]+)<\/loc><\/url>/g)].map(m => m[1]);
+ assert.equal(new Set(urls).size, urls.length);
+ assert.ok(urls.includes(site + '/'));
+ assert.equal(urls.filter(u => /^\/regions\/[^/]+$/.test(new URL(u).pathname)).length, 4);
+ assert.equal(urls.filter(u => /^\/regions\/[^/]+\/[^/]+$/.test(new URL(u).pathname)).length, 18);
+ for (const url of urls) {
+   assert.match(url, /^https:\/\/sexytw\.cc\/(?:articles(?:\/(?:category\/)?[a-z0-9-]+)?|regions\/(?:north|south|central|east-islands)(?:\/[a-z0-9-]+)?|services\/[a-z0-9-]+)?$/);
+ }
+ assert.equal(xml.trim().replaceAll('\r\n', '\n'), [
+   '<?xml version="1.0" encoding="UTF-8"?>',
+   '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+   ...urls.map(url => '  <url><loc>' + url + '</loc></url>'), '</urlset>'
+ ].join('\n'));
+ const log = t.mock.method(console, 'log', () => {});
+ const worker = compileWorker({fetch: () => assert.fail('unexpected dynamic handler')});
+ const request = (method, agent) => worker.fetch(new Request(site + '/sitemap-core.xml', {
+   method, headers: {'user-agent': agent + ' private-value'}
+ }), {}, {});
+ const get = await request('GET', 'Googlebot');
+ assert.equal(get.status, 200);
+ assert.equal(get.headers.get('content-type'), 'application/xml; charset=utf-8');
+ assert.equal(get.headers.get('x-sexytw-sitemap-urls'), String(urls.length));
+ assert.equal(await get.text(), xml);
+ const head = await request('HEAD', 'Google-InspectionTool');
+ assert.equal(head.status, 200);
+ assert.equal(head.body, null);
+ const post = await request('POST', 'browser');
+ assert.equal(post.status, 405);
+ assert.equal(post.headers.get('allow'), 'GET, HEAD');
+ const events = log.mock.calls.map(c => JSON.parse(c.arguments[0]));
+ assert.deepEqual(events.map(e => e.agent), ['googlebot-claim','inspection','other']);
+ assert.ok(events.every(e => e.message === 'sexytw-sitemap-core-v1' && e.verifiedSearch === false));
+ assert.ok(!JSON.stringify(events).includes('private-value'));
+});
 test('actual Worker maps sitemap-only failures to no-store 503 and preserves successful XML/other routes',async()=>{
  const err=Error('private error');let handler={fetch:async()=>{throw err}};let worker=compileWorker(handler);
  assert.equal((await worker.fetch(new Request(site+'/sitemap.xml'),{},{})).status,503);
