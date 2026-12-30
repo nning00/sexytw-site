@@ -11,7 +11,7 @@ import { CITY_PAGE_SIZE, parseCityPage, cityPagePath } from "@/lib/city-paginati
 import { publicReadOnce } from "@/lib/public-read-scope.mjs";
 import { publicRead } from "@/lib/public-read.mjs";
 import { createPublicClient } from "@/lib/supabase/public";
-import { withCityEditorial, cityEditorialSource } from "@/lib/city-editorial.mjs";
+import { withCityEditorial, cityEditorialSource, cityQuestion } from "@/lib/city-editorial.mjs";
 import { socialMetadata } from "@/lib/seo-metadata";
 import JsonLd from "@/components/JsonLd";
 import { absoluteUrl, breadcrumbStructuredData, imageStructuredData } from "@/lib/structured-data";
@@ -81,6 +81,7 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
   if (page > 1 && (!profilePage.profiles.length || (page - 1) * CITY_PAGE_SIZE >= profilePage.total)) notFound();
   const profileTotal = profilePage.total;
   const source = cityEditorialSource(city);
+  const question = page === 1 ? cityQuestion(city) : null;
   const profileCards: CityProfileCard[] = profilePage.profiles.map((profile) => {
     const name = profile.display_name;
     const image = mediaUrl(profile.card_image_path);
@@ -93,6 +94,7 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
     };
   });
   const regionUrl = `/regions/${region.slug}`;
+  const cityHome = cityPagePath(region.slug, city.slug, 1);
   const cityUrl = cityPagePath(region.slug, city.slug, page);
   const cityStructuredData = {
     "@context": "https://schema.org",
@@ -100,7 +102,8 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
       breadcrumbStructuredData([
         { name: "首頁", path: "/" },
         { name: region.name, path: regionUrl },
-        { name: city.name, path: cityUrl },
+        { name: city.name, path: cityHome },
+        ...(page > 1 ? [{ name: `第 ${page} 頁`, path: cityUrl }] : []),
       ]),
       {
         "@type": "ItemList",
@@ -133,7 +136,9 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
       <main className="city-page">
       <section className="profile-section section">
         <div className="section-heading">
-          <div className="article-breadcrumbs"><Link href="/">首頁</Link><span>/</span><Link href={regionUrl}>{region.name}</Link><span>/</span><strong>{city.name}</strong></div>
+          <div className="article-breadcrumbs"><Link href="/">首頁</Link><span>/</span><Link href={regionUrl}>{region.name}</Link><span>/</span>
+            {page === 1 ? <strong>{city.name}</strong> : <><Link href={cityHome}>{city.name}</Link><span>/</span><strong>第 {page} 頁</strong></>}
+          </div>
           <h1>{city.page_title || `${city.name}地區精選資訊`}{page > 1 && <span className="city-page-heading">第 {page} 頁</span>}</h1>
           <p>{city.gallery_description || `瀏覽${city.name}地區的成人形象介紹與公開資訊；實際內容與可安排情況，請透過正式聯絡方式確認。`}</p>
         </div>
@@ -141,15 +146,21 @@ export default async function CityPage({ params, searchParams }: CityPageProps) 
         <CityProfileGrid profiles={profileCards} total={profileTotal} page={page} regionSlug={slug} citySlug={citySlug} />
       </section>
 
-      <section className="city-seo section">
+      {page === 1 && <section className="city-seo section">
         <div><h2>{city.name}{content.labels.city_info_heading_suffix}</h2></div>
         <div><p>{city.summary || `${city.name}地區提供成人形象介紹與合法預約諮詢資訊，所有互動皆以成年人、自願、尊重隱私為前提。`}</p>
+          {question && <div className="city-question">
+            <h3>{question.title}</h3>
+            <p>{question.answer}</p>
+            <small>問答更新：<time dateTime={question.date}>{question.date}</time></small>
+          </div>}
           {source && <p>交通資料：<a href={source.href} target="_blank" rel="noopener noreferrer">{source.label} ↗</a></p>}
           <p>{withCity(content.labels.city_info_notice, city.name)}</p></div>
-      </section>
+      </section>}
 
       <section className="contact section">
         <p className="eyebrow">CONTACT</p><h2>詢問{city.name}地區資訊</h2>
+        {page > 1 && <p>{withCity(content.labels.city_info_notice, city.name)}</p>}
         <p>請透過 LINE 說明地區與方便聯絡的時間；是否能安排及合法內容，均以實際回覆為準。</p>
         <a className="button primary" href={settings.brand.line_url} target="_blank" rel="noopener noreferrer">加入 LINE 諮詢</a>
       </section>

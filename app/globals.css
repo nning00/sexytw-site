@@ -278,7 +278,7 @@ button { font: inherit; }
 .brand-mark { width: 38px; height: 38px; display: grid; place-items: center; border: 1px solid #d99aaa; border-radius: 50% 50% 45% 55%; color: var(--rose); font-family: Georgia, serif; font-style: italic; font-size: 22px; }
 .brand-logo-mark { width: 48px; height: 48px; display: grid; place-items: center; flex: 0 0 auto; }
 .brand-logo-mark img { width: 100%; height: 100%; object-fit: contain; }
-.detail-page .brand-mark { width: 48px; height: 48px; border: 0; border-radius: 0; font-size: 0; background: url('/placeholders/logo.svg') center / contain no-repeat; }
+.detail-page .brand-mark { width: 48px; height: 48px; border: 0; border-radius: 0; font-size: 0; background: url('/favicon.svg') center / contain no-repeat; }
 nav { display: flex; align-items: center; gap: 34px; font-size: 14px; letter-spacing: .08em; }
 nav a { transition: color .2s ease; }
 nav a:hover { color: var(--rose); }

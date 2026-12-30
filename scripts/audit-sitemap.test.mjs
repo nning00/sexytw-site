@@ -1,12 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { auditSitemapXml, fetchSitemapSummary } from "./audit-sitemap.mjs";
+import { auditSitemapXml, compareCore, fetchSitemapSummary } from "./audit-sitemap.mjs";
 
 const site = "https://sexytw.cc";
 const fixture = (...paths) => `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${paths.map(path => `<url><loc>${path.startsWith("/") ? site + path : path}</loc>${path.startsWith("/profiles/") ? "<lastmod>2026-01-01T00:00:00.000Z</lastmod>" : ""}<changefreq>weekly</changefreq><priority>0.7</priority></url>`).join("\n")}
 </urlset>`;
+
+test("core comparison catches withdrawals and missing articles without exposing any URLs", () => {
+  const base = ["/", "/articles", "/regions/north"];
+  const main = fixture(...base, "/privacy", "/terms", "/profiles/one");
+  assert.equal(compareCore(main, fixture(...base)).ok, true);
+  const stale = compareCore(main, fixture(...base, "/articles/removed"));
+  assert.equal(stale.ok, false);
+  assert.equal(stale.stale, 1);
+  assert.doesNotMatch(JSON.stringify(stale), /removed/);
+  assert.equal(compareCore(main, fixture(...base, "/profiles/one")).ok, false);
+  assert.equal(compareCore(main, fixture(...base, "/")).ok, false);
+  assert.equal(compareCore(fixture(...base, "/articles/new"), fixture(...base)).missing, 1);
+});
 
 test("prebuilt URL shapes split cleanly without assuming live catalogue sizes", () => {
   const report = auditSitemapXml(fixture("/", "/privacy", "/terms", "/articles",

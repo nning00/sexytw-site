@@ -31,7 +31,7 @@ function classify(loc) {
   return "unknownRoute";
 }
 
-export function auditSitemapXml(xml) {
+function inspectXml(xml) {
   // Accept the generator's limited XML grammar, not arbitrary markup or DTDs.
   const header = /^\s*(?:<\?xml [^<>]*\?>\s*)?<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">\s*/.exec(xml);
   if (!header) throw Error("Unexpected sitemap XML");
@@ -57,21 +57,45 @@ export function auditSitemapXml(xml) {
   const stable = Object.values(stableByType).reduce((a, b) => a + b, 0);
   // Duplicates are excess rows; each unique invalid URL has one reason.
   const duplicates = total - seen.size;
-  return { total, unique: seen.size, duplicates, invalid: total - profiles - stable,
-    profiles, stable, stableByType, invalidByType };
+  return { seen, summary: { total, unique: seen.size, duplicates, invalid: total - profiles - stable,
+    profiles, stable, stableByType, invalidByType } };
 }
 
-export async function fetchSitemapSummary(fetchImpl = fetch) {
-  const response = await fetchImpl(site + "/sitemap.xml", {
+export function auditSitemapXml(xml) {
+  return inspectXml(xml).summary;
+}
+
+export function compareCore(mainXml, coreXml) {
+  const main = inspectXml(mainXml);
+  const core = inspectXml(coreXml);
+  const stale = [...core.seen].filter(url => !main.seen.has(url)).length;
+  const missing = [...main.seen].filter(url => !core.seen.has(url) && !["profiles", "other"].includes(classify(url))).length;
+  const ok = !main.summary.invalid && !core.summary.invalid && !core.summary.profiles &&
+    !stale && !missing && core.seen.has(site + "/") && core.seen.has(site + "/articles");
+  return { ok, main: main.summary, core: core.summary, stale, missing };
+}
+
+async function readXml(path, fetchImpl) {
+  const response = await fetchImpl(site + path, {
     method: "GET", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(15000),
   });
   if (response.status !== 200) throw Error("Sitemap unavailable");
-  return auditSitemapXml(await response.text());
+  return response.text();
+}
+
+export async function fetchSitemapSummary(fetchImpl = fetch) {
+  return auditSitemapXml(await readXml("/sitemap.xml", fetchImpl));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    console.log(JSON.stringify(await fetchSitemapSummary(), null, 2));
+    if (process.argv.includes("--compare-core")) {
+      const result = compareCore(await readXml("/sitemap.xml", fetch), await readXml("/sitemap-core.xml", fetch));
+      console.log(JSON.stringify(result, null, 2));
+      if (!result.ok) process.exitCode = 1;
+    } else {
+      console.log(JSON.stringify(await fetchSitemapSummary(), null, 2));
+    }
   } catch {
     console.error("Sitemap unavailable or not in the expected XML format.");
     process.exitCode = 1;

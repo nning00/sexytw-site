@@ -63,10 +63,15 @@ export default async function ProfilePage({ params }: { params: Promise<{ id: st
   if (englishSlug !== normalizedId && await getPublishedProfile(englishSlug)) permanentRedirect(`/profiles/${englishSlug}`);
   const profile = await findProfile(id);
   if (!profile) notFound();
+  const assignments = "display_name" in profile ? profile.profile_cities?.filter(({ cities }) =>
+    cities?.published && cities.regions?.published) : undefined;
+  const city = assignments?.length === 1 ? assignments[0].cities : null;
+  const cityPath = city?.regions && /^[a-z0-9-]+$/.test(city.slug) && /^[a-z0-9-]+$/.test(city.regions.slug)
+    ? `/regions/${city.regions.slug}/${city.slug}` : null;
   const [content, settings, relatedProfiles] = await Promise.all([
     getContentSettings(),
     getSiteSettings(),
-    "display_name" in profile ? getRelatedProfiles(profile.id, 8) : Promise.resolve(profileExamples.filter((item) => item.id !== profile.id).slice(0, 8)),
+    "display_name" in profile ? getRelatedProfiles(profile.id, 8, assignments?.map(row => row.city_id)) : Promise.resolve(profileExamples.filter((item) => item.id !== profile.id).slice(0, 8)),
   ]);
   const name = "display_name" in profile ? profile.display_name : profile.name;
   const details = "display_name" in profile
@@ -99,7 +104,7 @@ export default async function ProfilePage({ params }: { params: Promise<{ id: st
       },
       breadcrumbStructuredData([
         { name: "首頁", path: "/" },
-        { name: "形象寫真", path: "/#gallery" },
+        ...(city && cityPath ? [{ name: city.name, path: cityPath }] : []),
         { name, path: `/profiles/${profileSlug}` },
       ]),
     ],
@@ -120,7 +125,10 @@ export default async function ProfilePage({ params }: { params: Promise<{ id: st
       <section className="profile-detail-hero">
         <ProfileGallery images={gallery} />
         <div className="profile-detail-copy">
-          <div className="breadcrumbs"><Link href="/">首頁</Link><span>/</span><strong>{name}</strong></div>
+          <div className="breadcrumbs"><Link href="/">首頁</Link><span>/</span>
+            {city && cityPath && <><Link href={cityPath}>{city.name}</Link><span>/</span></>}
+            <strong>{name}</strong>
+          </div>
           <p className="eyebrow">PROFILE</p>
           <h1>{name}</h1>
           {caption && <p className="profile-photo-count">{caption}</p>}

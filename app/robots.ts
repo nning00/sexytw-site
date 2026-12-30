@@ -14,6 +14,8 @@ export default function robots(): MetadataRoute.Robots {
       allow: "/",
       disallow: ["/admin", "/api"],
     },
-    sitemap: `${siteUrl}/sitemap.xml`,
+    // Keep the live catalogue and the independently served, reviewed core
+    // discoverable even if a Search Console submission is pending.
+    sitemap: [`${siteUrl}/sitemap.xml`, `${siteUrl}/sitemap-core.xml`],
   };
 }

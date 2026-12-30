@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cityEditorialSource, withCityEditorial } from "../lib/city-editorial.mjs";
+import { cityEditorialSource, cityQuestion, withCityEditorial } from "../lib/city-editorial.mjs";
 
 const cities = {
   taipei: "台北", "new-taipei": "新北", keelung: "基隆", taoyuan: "桃園", hsinchu: "新竹",
@@ -36,6 +36,15 @@ test("all 18 published city templates get distinct copy and a matching transit s
     assert.equal(new URL(href).protocol, "https:");
     assert.ok(label);
     assert.deepEqual(withCityEditorial(city), city);
+  }
+});
+
+test("city questions are specific to the matching reviewed first-page copy", () => {
+  for (const [slug, key] of [["taichung", "烏日"], ["tainan", "永康"]]) {
+    const city = withCityEditorial(publishedFields(slug, cities[slug]));
+    assert.ok(cityQuestion(city).answer.includes(key));
+    assert.equal(cityQuestion({...city, summary: "已更新介紹"}), null);
+    assert.equal(cityQuestion({...city, slug: "unknown"}), null);
   }
 });
 

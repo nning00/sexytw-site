@@ -14,6 +14,10 @@ export type CmsProfile = {
   introduction: string | null; card_image_path: string | null; seo_title: string | null;
   seo_description: string | null; updated_at: string;
   profile_images?: Array<{ storage_path: string; alt_text: string | null; sort_order: number }>;
+  profile_cities?: Array<{
+    city_id: string;
+    cities: { slug: string; name: string; published: boolean; regions: { slug: string; published: boolean } | null } | null;
+  }>;
 };
 
 export type CmsProfileIndex = Pick<CmsProfile, "id" | "slug" | "updated_at">;
@@ -111,34 +115,59 @@ async function getPublishedProfilePageForCityUncached(regionSlug: string, citySl
   return { profiles, total: count ?? profiles.length };
 }
 
+// Without generated relationships the SDK infers arrays even for to-one
+// embeds. Never pick an arbitrary city from an ambiguous result.
+function toOne<T>(value: T | T[] | null) {
+  return Array.isArray(value) ? (value.length === 1 ? value[0] : null) : value;
+}
+
 async function getPublishedProfileUncached(slug: string) {
   const supabase = createPublicClient({ noStore: true });
   const { data } = await publicRead("profile", () => supabase.from("profiles")
-    .select("id,slug,display_name,style,interest,introduction,card_image_path,seo_title,seo_description,updated_at,profile_images(storage_path,alt_text,sort_order)")
+    .select("id,slug,display_name,style,interest,introduction,card_image_path,seo_title,seo_description,updated_at,profile_images(storage_path,alt_text,sort_order),profile_cities(city_id,cities(slug,name,published,regions(slug,published)))")
     .eq("slug", slug).eq("status", "published").is("source_missing_at", null).maybeSingle());
   if (!data) return null;
-  const profile = data as CmsProfile;
-  profile.profile_images = [...(profile.profile_images ?? [])].sort((a, b) => a.sort_order - b.sort_order);
+  const profile: CmsProfile = {
+    ...data,
+    profile_images: [...(data.profile_images ?? [])].sort((a, b) => a.sort_order - b.sort_order),
+    profile_cities: data.profile_cities?.map(row => {
+      const city = toOne(row.cities);
+      return { city_id: row.city_id, cities: city && { ...city, regions: toOne(city.regions) } };
+    }),
+  };
   return profile;
 }
 
-async function getRelatedProfilesUncached(profileId: string, limit = 8) {
+async function getRelatedProfilesUncached(profileId: string, limit = 8, assignedCities?: string[]) {
   const supabase = createPublicClient({ noStore: true });
-  const { data: assignments, error: assignmentError } = await supabase.from("profile_cities")
-    .select("city_id").eq("profile_id", profileId);
-  const cityIds = [...new Set((assignments ?? []).map((item) => item.city_id))];
-  if (assignmentError || !cityIds.length) return [] as CmsProfile[];
-  const { data, error } = await supabase.from("profile_cities")
-    .select("profiles!inner(id,slug,display_name,style,interest,introduction,card_image_path,seo_title,seo_description,updated_at,sort_order,status)")
-    .in("city_id", cityIds).neq("profile_id", profileId).eq("profiles.status", "published").is("profiles.source_missing_at", null)
-    .limit(Math.max(limit * 2, limit));
-  if (error) return [] as CmsProfile[];
-  const unique = new Map<string, CmsProfile>();
-  for (const row of data ?? []) {
-    const related = row.profiles as unknown as CmsProfile;
-    if (!unique.has(related.id)) unique.set(related.id, related);
+  // Use the live detail read. ID-only callers still need an assignment lookup.
+  if (assignedCities === undefined) {
+    const { data: assignments, error } = await supabase.from("profile_cities")
+      .select("city_id").eq("profile_id", profileId);
+    if (error) return [];
+    assignedCities = (assignments ?? []).map((item) => item.city_id);
   }
-  return [...unique.values()].slice(0, limit);
+  const cityIds = [...new Set(assignedCities)];
+  if (!cityIds.length) return [] as CmsCityCard[];
+  // Read opposite ends of the UUID index for different details. Together the
+  // two bounded windows cover today's 100-card cities without another fetch.
+  const ascending = profileId.slice(-1) < "8";
+  const { data, error } = await supabase.from("profile_cities")
+    .select("profiles!inner(id,slug,display_name,card_image_path)")
+    .in("city_id", cityIds).neq("profile_id", profileId).eq("profiles.status", "published").is("profiles.source_missing_at", null)
+    .order("profile_id", { ascending })
+    .limit(Math.max(50, limit));
+  if (error) return [] as CmsCityCard[];
+  const unique = new Map<string, CmsCityCard>();
+  for (const row of data ?? []) {
+    const related = toOne(row.profiles);
+    if (related && !unique.has(related.id)) unique.set(related.id, related);
+  }
+  const cards = [...unique.values()];
+  if (cards.length <= limit) return cards;
+  // Stable rotation among this small, already filtered set, not per-visit randomness.
+  const start = Array.from(profileId).reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % cards.length, 0);
+  return [...cards.slice(start), ...cards.slice(0, start)].slice(0, limit);
 }
 
 async function getPublishedArticlesUncached(limit?: number) {

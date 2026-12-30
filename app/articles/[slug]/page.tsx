@@ -14,6 +14,7 @@ import { groupArticleParagraphs } from "@/lib/article-outline.mjs";
 import { formatTaipeiArticleDate } from "@/lib/article-date.mjs";
 
 import { articleLinks, articleSources, articleTextParts } from "@/lib/article-links.mjs";
+import BookingQuickGuide from "@/components/BookingQuickGuide";
 
 export const dynamicParams = true;
 export const revalidate = 300;
@@ -104,6 +105,7 @@ export default async function ArticlePage({ params }: { params: Promise<{ slug: 
         <h1>{article.title}</h1>
         <p className="article-date">發布日期：{date}{updated > date && date && <> · 更新日期：<time dateTime={updated}>{updated}</time></>}</p>
         <p className="article-lead">{article.excerpt}</p>
+        <BookingQuickGuide slug={article.slug} />
         {readingLinks.length > 1 && <nav className="article-toc" aria-label="文章段落導覽"><details><summary>文章目錄（{readingLinks.length} 節）</summary><ol>{readingLinks.map(item => <li key={item.id}><a href={`#${item.id}`}>{item.label}</a></li>)}</ol></details></nav>}
         {coverImage && <figure className="article-cover"><Image unoptimized={isOptimizedCover(coverImage)} src={articleCoverUrl(coverImage)} alt={coverAlt} fill sizes="(max-width: 560px) calc(100vw - 50px), 740px" priority /></figure>}
         {chapters.map(chapter => <section className="article-chapter" id={chapter.blocks[0].id} key={chapter.blocks[0].id}>

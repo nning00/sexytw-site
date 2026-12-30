@@ -8,8 +8,8 @@ export const metadata: Metadata = {
     nocache: true,
   },
   icons: {
-    icon: [{ url: "/admin-favicon.ico", type: "image/x-icon" }],
-    shortcut: "/admin-favicon.ico",
+    icon: [{ url: "/favicon.svg", type: "image/svg+xml" }],
+    shortcut: "/favicon.svg",
   },
 };
 
