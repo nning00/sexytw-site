@@ -16,6 +16,14 @@ test('guides only resolve live cards, retaining edits and avoiding duplicates in
   assert.deepEqual(articleLinks(card('constructor'), [live]).contextual, []);
 });
 
+test('both booking guides point to the live comparison only while published', () => {
+  const target = card('fixed-location-vs-delivery-service-guide');
+  for (const slug of ['advance-vs-same-day-booking-strategy', 'booking-time-location-communication-guide']) {
+    assert.equal(articleLinks(card(slug), [target]).contextual[0].href, '/articles/' + target.slug);
+    assert.deepEqual(articleLinks(card(slug), []).contextual, []);
+  }
+});
+
 test('reviewed links include query strings and preserve non-URL text', () => {
   const source = 'https://help.line.me/line/?contentId=20000293&lang=zh-Hant';
   const parts = articleTextParts('LINE 說明\r\n' + source + '\n下一行', []);

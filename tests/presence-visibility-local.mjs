@@ -16,6 +16,22 @@ function get(r,k){return k.split('.').reduce((v,p)=>v?.[p],r)}
 function compile(file,imports){const code=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const exports={};new Function('exports','require',code)(exports,n=>{if(!(n in imports))throw Error('Unexpected import '+n);return imports[n]});return exports}
 const makeCms=()=>compile('../lib/cms.ts',{'next/cache':cache,'@/lib/supabase/public':{createPublicClient:client},'@/lib/image-position':{normalizeImagePosition:x=>x},'@/lib/media-url':{mediaUrl:x=>x},'@/lib/public-read-scope.mjs':{publicReadOnce},'@/lib/public-read.mjs':{publicRead},'@/lib/home-article-cards.mjs':{queryHomeArticleCards:async()=>[]},'@/lib/article-card-index.mjs':{queryArticleCardIndex},'@/lib/city-pagination.mjs':{queryCityProfilePage}});
 const instances=[makeCms(),makeCms()];let cms=instances[0];
+// A detail render can reuse the public assignment it just fetched. Preserve
+// the no-store filters and do not issue a second city lookup or leak IDs.
+{
+  const before = queryCount;
+  const { serverTiming } = await withPublicReadScope(async () => {
+    const profile = await cms.getPublishedProfile("fixture-b");
+    const related = await cms.getRelatedProfiles(profile.id, 8, ["city"]);
+    assert.deepEqual(related.map(p => p.id), ["a"]);
+    assert.deepEqual(await cms.getRelatedProfiles(profile.id, 8, []), []);
+    return new Response("ok");
+  });
+  assert.equal(queryCount - before, 2);
+  assert.match(serverTiming, /cms_profile;dur=/);
+  assert.match(serverTiming, /cms_related;dur=/);
+  assert.doesNotMatch(serverTiming, /fixture-b|profiles:|city/);
+}
 async function visible(expected){assert.deepEqual((await cms.getPublishedProfiles()).map(x=>x.id),expected);assert.deepEqual((await cms.getPublishedProfilesForCity('north','city')).map(x=>x.id),expected);const page=await cms.getPublishedProfilePageForCity('north','city');assert.equal(page.total,expected.length);assert.deepEqual(page.profiles.map(x=>x.id),expected);assert.equal(Boolean(await cms.getPublishedProfile('fixture-a')),expected.includes('a'));assert.deepEqual((await cms.getRelatedProfiles('b')).map(x=>x.id),expected.filter(x=>x!=='b'));}
 await visible(['a','b']);rows[0].source_missing_at='2026-11-13T00:00:00Z';
 assert.deepEqual((await cms.getPublishedCityCardPage('city',1)).profiles.map(x=>x.id),['b']);
